@@ -1,0 +1,906 @@
+/* ДомДизайн — конструктор плана дома и 3D.
+   Чистый JS + Three.js (r128) + jsPDF. Без сборки, работает как статический сайт.
+   Единицы измерения — сантиметры. */
+(function(){
+"use strict";
+
+/* ===================== Состояние ===================== */
+var S = {
+  project: null,          // весь проект (этажи)
+  floorId: null,          // активный этаж
+  tool: "select",
+  placingId: null,        // id элемента каталога при размещении
+  activeTexId: null,      // выбранная текстура для применения
+  selection: null,        // {type,id} выбранный объект
+  view: {scale:0.45, ox:0, oy:0}, // 2D-камера: px на см + смещение
+  grid: {snap:true, step:10},
+  wall: {height:270, thickness:12},
+  // временные состояния рисования
+  draft: null,            // {type:'wall'|'room', pts:[...], last:{x,y}}
+  measure: null,          // {a:{x,y}, b:{x,y}}
+  drag: null,             // текущее перетаскивание
+  mouse: {x:0,y:0, wx:0, wy:0},
+  three: null             // объект 3D-сцены
+};
+
+function uid(){ return Math.random().toString(36).slice(2,9); }
+
+/* ===================== Модель проекта ===================== */
+function emptyFloor(name){
+  return {id:uid(), name:name||"Этаж 1", walls:[], rooms:[], openings:[], items:[]};
+}
+function newProject(withSample){
+  var p = {name:"Мой дом", units:"см", textures:{}, floors:[emptyFloor("Этаж 1")]};
+  S.project = p; S.floorId = p.floors[0].id;
+  if(withSample) addSampleRoom();
+  S.selection=null; S.draft=null; S.measure=null;
+  centerView();
+}
+function floor(){ // активный этаж
+  var f = S.project.floors.filter(function(x){return x.id===S.floorId;})[0];
+  return f || S.project.floors[0];
+}
+function addSampleRoom(){
+  var f=floor(), H=S.wall.height, T=S.wall.thickness;
+  var pts=[{x:0,y:0},{x:500,y:0},{x:500,y:400},{x:0,y:400}];
+  for(var i=0;i<4;i++){
+    var a=pts[i], b=pts[(i+1)%4];
+    f.walls.push({id:uid(), x1:a.x,y1:a.y, x2:b.x,y2:b.y, thickness:T, height:H, texId:null, color:"#d7dce3"});
+  }
+  f.rooms.push({id:uid(), name:"Комната", pts:pts.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:"#3a4150", texSize:60, texMode:"tile"});
+  // дверь в первой стене
+  f.openings.push({id:uid(), wallId:f.walls[0].id, t:0.5, width:90, height:200, sill:0, type:"door", swing:1});
+  // окно во второй
+  f.openings.push({id:uid(), wallId:f.walls[1].id, t:0.5, width:140, height:120, sill:90, type:"window"});
+}
+
+/* ===================== Хранение ===================== */
+var LS_KEY="domdesign.project.v1";
+function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(S.project)); }catch(e){} }
+function load(){
+  try{ var s=localStorage.getItem(LS_KEY); if(s){ S.project=JSON.parse(s); S.floorId=S.project.floors[0].id; return true; } }catch(e){}
+  return false;
+}
+function downloadJSON(){
+  var blob=new Blob([JSON.stringify(S.project,null,2)],{type:"application/json"});
+  var a=document.createElement("a"); a.href=URL.createObjectURL(blob);
+  a.download=(S.project.name||"dom")+".json"; a.click(); setTimeout(function(){URL.revokeObjectURL(a.href);},2000);
+}
+
+/* ===================== Геометрия ===================== */
+function dist(x1,y1,x2,y2){ var dx=x2-x1, dy=y2-y1; return Math.sqrt(dx*dx+dy*dy); }
+function segInfo(px,py,x1,y1,x2,y2){
+  var dx=x2-x1, dy=y2-y1, L2=dx*dx+dy*dy;
+  var t = L2? ((px-x1)*dx+(py-y1)*dy)/L2 : 0;
+  t=Math.max(0,Math.min(1,t));
+  var cx=x1+t*dx, cy=y1+t*dy;
+  return {t:t, cx:cx, cy:cy, dist:dist(px,py,cx,cy)};
+}
+function rot(px,py,cx,cy,deg){
+  var r=deg*Math.PI/180, c=Math.cos(r), s=Math.sin(r);
+  var x=px-cx, y=py-cy;
+  return {x:cx+x*c-y*s, y:cy+x*s+y*c};
+}
+function pointInPoly(px,py,pts){
+  var inside=false;
+  for(var i=0,j=pts.length-1;i<pts.length;j=i++){
+    var xi=pts[i].x, yi=pts[i].y, xj=pts[j].x, yj=pts[j].y;
+    if(((yi>py)!=(yj>py)) && (px < (xj-xi)*(py-yi)/(yj-yi)+xi)) inside=!inside;
+  }
+  return inside;
+}
+function polyArea(pts){ var a=0; for(var i=0,j=pts.length-1;i<pts.length;j=i++){ a+=(pts[j].x+pts[i].x)*(pts[j].y-pts[i].y);} return Math.abs(a/2); }
+function polyCentroid(pts){ var x=0,y=0; pts.forEach(function(p){x+=p.x;y+=p.y;}); return {x:x/pts.length,y:y/pts.length}; }
+function bounds(){
+  var f=floor(), minx=1e9,miny=1e9,maxx=-1e9,maxy=-1e9, any=false;
+  function ext(x,y){ any=true; if(x<minx)minx=x; if(y<miny)miny=y; if(x>maxx)maxx=x; if(y>maxy)maxy=y; }
+  f.walls.forEach(function(w){ ext(w.x1,w.y1); ext(w.x2,w.y2); });
+  f.rooms.forEach(function(r){ r.pts.forEach(function(p){ext(p.x,p.y);}); });
+  f.items.forEach(function(it){ ext(it.x,it.y); });
+  if(!any){ return {minx:-100,miny:-100,maxx:600,maxy:500}; }
+  return {minx:minx,miny:miny,maxx:maxx,maxy:maxy};
+}
+
+/* ===================== 2D камера ===================== */
+var c2 = document.getElementById("canvas2d");
+var ctx = c2.getContext("2d");
+function S2X(wx){ return wx*S.view.scale + S.view.ox; }
+function S2Y(wy){ return wy*S.view.scale + S.view.oy; }
+function W2X(sx){ return (sx - S.view.ox)/S.view.scale; }
+function W2Y(sy){ return (sy - S.view.oy)/S.view.scale; }
+function centerView(){
+  var b=bounds(), w=c2.clientWidth||800, h=c2.clientHeight||600;
+  var bw=(b.maxx-b.minx)||800, bh=(b.maxy-b.miny)||600;
+  var sc=Math.min(w/(bw*1.3), h/(bh*1.3));
+  S.view.scale=Math.max(0.08, Math.min(3, sc));
+  var cx=(b.minx+b.maxx)/2, cy=(b.miny+b.maxy)/2;
+  S.view.ox=w/2 - cx*S.view.scale;
+  S.view.oy=h/2 - cy*S.view.scale;
+}
+function snap(p){
+  var out={x:p.x,y:p.y};
+  // привязка к существующим узлам стен
+  var f=floor(), best=14/S.view.scale, bp=null;
+  f.walls.forEach(function(w){
+    [[w.x1,w.y1],[w.x2,w.y2]].forEach(function(e){
+      var d=dist(p.x,p.y,e[0],e[1]); if(d<best){best=d; bp={x:e[0],y:e[1]};}
+    });
+  });
+  if(bp) return bp;
+  if(S.grid.snap){ var g=S.grid.step; out.x=Math.round(p.x/g)*g; out.y=Math.round(p.y/g)*g; }
+  return out;
+}
+
+/* ===================== Отрисовка 2D ===================== */
+var THEME_SCREEN={bg:"#171a1f",grid:"#232832",gridHi:"#2c333f",wall:"#cdd3db",wallLine:"#8b95a3",
+  room:"#2a313c",roomLine:"#3a414b",text:"#e6e9ee",dim:"#6fb0ff",sel:"#ffd54f",open:"#171a1f",symbol:"#ffb300"};
+var THEME_PRINT={bg:"#ffffff",grid:"#eef1f4",gridHi:"#e2e7ec",wall:"#333333",wallLine:"#000000",
+  room:"#f7f9fb",roomLine:"#c3ccd4",text:"#111111",dim:"#1455c0",sel:"#1455c0",open:"#ffffff",symbol:"#b26a00"};
+
+function resize2D(){
+  var dpr=Math.min(window.devicePixelRatio||1,2);
+  var w=c2.clientWidth, h=c2.clientHeight;
+  c2.width=Math.max(1,Math.round(w*dpr)); c2.height=Math.max(1,Math.round(h*dpr));
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+function fmtLen(cm){
+  if(cm>=100){ return (cm/100).toFixed(cm%100?2:0).replace(/\.00$/,"")+" м"; }
+  return Math.round(cm)+" см";
+}
+
+function render2D(targetCtx, theme, sx2, sy2){
+  var th=theme||THEME_SCREEN;
+  var X = sx2 || S2X, Y = sy2 || S2Y;
+  var g=targetCtx, f=floor();
+  var w=c2.clientWidth, h=c2.clientHeight;
+  g.save();
+  g.fillStyle=th.bg; g.fillRect(0,0,c2.width,c2.height);
+  g.fillStyle=th.bg; g.fillRect(0,0,w+5,h+5);
+
+  // сетка
+  if(theme!==THEME_PRINT || true){
+    var step=S.grid.step; var sStep=step*S.view.scale;
+    if(sStep>6){
+      var b=bounds();
+      g.lineWidth=1;
+      var x0=Math.floor(W2X(0)/step)*step, x1=W2X(w)+step;
+      var y0=Math.floor(W2Y(0)/step)*step, y1=W2Y(h)+step;
+      for(var gx=x0; gx<x1; gx+=step){ g.strokeStyle=(Math.round(gx/step)%10===0)?th.gridHi:th.grid; g.beginPath(); g.moveTo(X(gx),0); g.lineTo(X(gx),h); g.stroke(); }
+      for(var gy=y0; gy<y1; gy+=step){ g.strokeStyle=(Math.round(gy/step)%10===0)?th.gridHi:th.grid; g.beginPath(); g.moveTo(0,Y(gy)); g.lineTo(w,Y(gy)); g.stroke(); }
+    }
+  }
+
+  // комнаты (пол)
+  f.rooms.forEach(function(r){
+    g.beginPath();
+    r.pts.forEach(function(p,i){ var px=X(p.x),py=Y(p.y); if(i===0)g.moveTo(px,py); else g.lineTo(px,py); });
+    g.closePath();
+    var pat=null;
+    if(r.floorTexId && S.project.textures[r.floorTexId] && S.project.textures[r.floorTexId]._img){
+      pat=makePattern(g, S.project.textures[r.floorTexId]._img, r.texSize||60);
+    }
+    g.fillStyle=pat||r.floorColor||th.room; g.fill();
+    g.lineWidth=1; g.strokeStyle=th.roomLine; g.stroke();
+    // имя + площадь
+    var c=polyCentroid(r.pts);
+    g.fillStyle=th.text; g.textAlign="center"; g.textBaseline="middle";
+    g.font="13px -apple-system,Arial"; g.fillText(r.name||"Комната", X(c.x), Y(c.y)-8);
+    g.fillStyle=th.dim; g.font="11px -apple-system,Arial";
+    g.fillText((polyArea(r.pts)/10000).toFixed(1)+" м²", X(c.x), Y(c.y)+9);
+  });
+
+  // стены
+  f.walls.forEach(function(wll){
+    drawWall(g, th, wll, X, Y);
+  });
+  // проёмы (двери/окна)
+  f.openings.forEach(function(op){ drawOpening(g, th, op, X, Y); });
+
+  // размеры стен
+  f.walls.forEach(function(wll){ drawWallDim(g, th, wll, X, Y); });
+
+  // мебель и символы
+  f.items.forEach(function(it){ drawItem(g, th, it, X, Y); });
+
+  // черновик рисования
+  if(S.draft){ drawDraft(g, th, X, Y); }
+  // линейка
+  if(S.measure && S.measure.a){
+    var a=S.measure.a, bb=S.measure.b||{x:S.mouse.wx,y:S.mouse.wy};
+    g.strokeStyle="#ff7043"; g.lineWidth=2; g.setLineDash([6,4]);
+    g.beginPath(); g.moveTo(X(a.x),Y(a.y)); g.lineTo(X(bb.x),Y(bb.y)); g.stroke(); g.setLineDash([]);
+    label(g,th,"#ff7043",fmtLen(dist(a.x,a.y,bb.x,bb.y)),(X(a.x)+X(bb.x))/2,(Y(a.y)+Y(bb.y))/2);
+  }
+
+  // выделение
+  if(S.selection) drawSelection(g, th, X, Y);
+
+  g.restore();
+}
+
+function drawWall(g, th, w, X, Y){
+  g.lineCap="round";
+  g.strokeStyle=th.wall; g.lineWidth=Math.max(2, w.thickness*S.view.scale);
+  g.beginPath(); g.moveTo(X(w.x1),Y(w.y1)); g.lineTo(X(w.x2),Y(w.y2)); g.stroke();
+  // контур
+  g.strokeStyle=th.wallLine; g.lineWidth=1; g.stroke();
+  // узлы
+  g.fillStyle=th.wallLine;
+  [[w.x1,w.y1],[w.x2,w.y2]].forEach(function(e){ g.beginPath(); g.arc(X(e[0]),Y(e[1]),2.5,0,7); g.fill(); });
+}
+function drawWallDim(g, th, w, X, Y){
+  var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1) return;
+  var mx=(w.x1+w.x2)/2, my=(w.y1+w.y2)/2;
+  var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1);
+  // смещение подписи перпендикулярно стене
+  var off=(w.thickness/2+16)/S.view.scale;
+  var nx=Math.sin(ang), ny=-Math.cos(ang);
+  var sx=X(mx+nx*off), sy=Y(my+ny*off);
+  g.save(); g.translate(sx,sy); var a=ang; if(a>Math.PI/2||a<-Math.PI/2)a+=Math.PI; g.rotate(a);
+  g.fillStyle=th.dim; g.font="11px -apple-system,Arial"; g.textAlign="center"; g.textBaseline="middle";
+  g.fillText(fmtLen(L),0,0); g.restore();
+}
+function drawOpening(g, th, op, X, Y){
+  var w=wallById(op.wallId); if(!w) return;
+  var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1) return;
+  var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1);
+  var cxw=w.x1+(w.x2-w.x1)*op.t, cyw=w.y1+(w.y2-w.y1)*op.t;
+  var half=op.width/2;
+  var ax=cxw-Math.cos(ang)*half, ay=cyw-Math.sin(ang)*half;
+  var bx=cxw+Math.cos(ang)*half, by=cyw+Math.sin(ang)*half;
+  // вырез в стене
+  g.strokeStyle=th.open; g.lineCap="butt";
+  g.lineWidth=Math.max(2,(w.thickness+2)*S.view.scale);
+  g.beginPath(); g.moveTo(X(ax),Y(ay)); g.lineTo(X(bx),Y(by)); g.stroke();
+  if(op.type==="window"){
+    // окно: две параллельные линии стекла поперёк проёма
+    var nx=Math.sin(ang), ny=-Math.cos(ang), o=(w.thickness/5)/S.view.scale;
+    g.strokeStyle="#6fb8ff"; g.lineWidth=2;
+    g.beginPath(); g.moveTo(X(ax+nx*o),Y(ay+ny*o)); g.lineTo(X(bx+nx*o),Y(by+ny*o));
+    g.moveTo(X(ax-nx*o),Y(ay-ny*o)); g.lineTo(X(bx-nx*o),Y(by-ny*o)); g.stroke();
+  }else{
+    // дверь: полотно + дуга
+    g.strokeStyle="#9fd0ff"; g.lineWidth=2;
+    var sw=(op.swing||1);
+    var hx=ax, hy=ay; // петли с одного края
+    var leafX=hx+Math.cos(ang+sw*Math.PI/2)*op.width;
+    var leafY=hy+Math.sin(ang+sw*Math.PI/2)*op.width;
+    g.beginPath(); g.moveTo(X(hx),Y(hy)); g.lineTo(X(leafX),Y(leafY)); g.stroke();
+    g.beginPath(); g.arc(X(hx),Y(hy), op.width*S.view.scale, ang, ang+sw*Math.PI/2, sw<0); g.stroke();
+  }
+}
+function drawItem(g, th, it, X, Y){
+  var def=CATALOG_INDEX[it.type]||{};
+  if(def.kind==="symbol"){
+    var r=12;
+    g.fillStyle=it.color||def.color||th.symbol; g.strokeStyle="rgba(0,0,0,.4)"; g.lineWidth=1;
+    g.beginPath(); g.arc(X(it.x),Y(it.y),r,0,7); g.fill(); g.stroke();
+    g.fillStyle="#1a1a1a"; g.font="13px -apple-system,Arial"; g.textAlign="center"; g.textBaseline="middle";
+    g.fillText(def.ico||"•", X(it.x), Y(it.y)+1);
+    return;
+  }
+  var w=(it.w||def.w||50), d=(it.d||def.d||50);
+  g.save(); g.translate(X(it.x),Y(it.y)); g.rotate((it.rot||0)*Math.PI/180);
+  var pw=w*S.view.scale, pd=d*S.view.scale;
+  var pat=null;
+  if(it.texId && S.project.textures[it.texId] && S.project.textures[it.texId]._img){ pat=makePattern(g,S.project.textures[it.texId]._img, it.texSize||40, true); }
+  g.fillStyle=pat||it.color||def.color||"#90a4ae"; g.strokeStyle="rgba(0,0,0,.45)"; g.lineWidth=1;
+  roundRect(g,-pw/2,-pd/2,pw,pd,Math.min(6,pw/6)); g.fill(); g.stroke();
+  // метка «перёд»
+  g.strokeStyle="rgba(255,255,255,.4)"; g.beginPath(); g.moveTo(-pw/2,pd/2); g.lineTo(0,pd/2-Math.min(10,pd/3)); g.lineTo(pw/2,pd/2); g.stroke();
+  g.restore();
+  g.fillStyle=th.text; g.font="10px -apple-system,Arial"; g.textAlign="center"; g.textBaseline="middle";
+  if(Math.min(pw,pd)>26) g.fillText(def.name||it.type, X(it.x), Y(it.y));
+}
+function drawDraft(g, th, X, Y){
+  var d=S.draft; g.strokeStyle=th.sel; g.lineWidth=2; g.setLineDash([5,4]);
+  g.beginPath();
+  d.pts.forEach(function(p,i){ if(i===0)g.moveTo(X(p.x),Y(p.y)); else g.lineTo(X(p.x),Y(p.y)); });
+  var cur=snap({x:S.mouse.wx,y:S.mouse.wy});
+  g.lineTo(X(cur.x),Y(cur.y)); g.stroke(); g.setLineDash([]);
+  d.pts.forEach(function(p){ g.fillStyle=th.sel; g.beginPath(); g.arc(X(p.x),Y(p.y),3.5,0,7); g.fill(); });
+  if(d.pts.length){
+    var last=d.pts[d.pts.length-1];
+    label(g,th,th.sel,fmtLen(dist(last.x,last.y,cur.x,cur.y)),(X(last.x)+X(cur.x))/2,(Y(last.y)+Y(cur.y))/2);
+  }
+}
+function drawSelection(g, th, X, Y){
+  var sel=S.selection, f=floor();
+  g.strokeStyle=th.sel; g.lineWidth=2;
+  if(sel.type==="wall"){ var w=wallById(sel.id); if(w){ g.beginPath(); g.moveTo(X(w.x1),Y(w.y1)); g.lineTo(X(w.x2),Y(w.y2)); g.stroke(); } }
+  else if(sel.type==="item"){ var it=itemById(sel.id); if(it){ var def=CATALOG_INDEX[it.type]||{};
+    if(def.kind==="symbol"){ g.beginPath(); g.arc(X(it.x),Y(it.y),15,0,7); g.stroke(); }
+    else { var pw=(it.w||def.w||50)*S.view.scale, pd=(it.d||def.d||50)*S.view.scale;
+      g.save(); g.translate(X(it.x),Y(it.y)); g.rotate((it.rot||0)*Math.PI/180); g.strokeRect(-pw/2-3,-pd/2-3,pw+6,pd+6); g.restore(); } } }
+  else if(sel.type==="room"){ var r=roomById(sel.id); if(r){ g.beginPath(); r.pts.forEach(function(p,i){ if(i===0)g.moveTo(X(p.x),Y(p.y)); else g.lineTo(X(p.x),Y(p.y)); }); g.closePath(); g.stroke(); r.pts.forEach(function(p){ g.fillStyle=th.sel; g.fillRect(X(p.x)-3,Y(p.y)-3,6,6); }); } }
+  else if(sel.type==="opening"){ var op=openingById(sel.id), w2=op&&wallById(op.wallId); if(op&&w2){ var cx=w2.x1+(w2.x2-w2.x1)*op.t, cy=w2.y1+(w2.y2-w2.y1)*op.t; g.beginPath(); g.arc(X(cx),Y(cy),10,0,7); g.stroke(); } }
+}
+function label(g,th,color,text,x,y){
+  g.font="12px -apple-system,Arial"; g.textAlign="center"; g.textBaseline="middle";
+  var wpx=g.measureText(text).width+8;
+  g.fillStyle="rgba(10,12,16,.75)"; roundRect(g,x-wpx/2,y-9,wpx,18,5); g.fill();
+  g.fillStyle=color; g.fillText(text,x,y);
+}
+function roundRect(g,x,y,w,h,r){ g.beginPath(); g.moveTo(x+r,y); g.arcTo(x+w,y,x+w,y+h,r); g.arcTo(x+w,y+h,x,y+h,r); g.arcTo(x,y+h,x,y,r); g.arcTo(x,y,x+w,y,r); g.closePath(); }
+var _patCache={};
+function makePattern(g,img,sizeCm,isItem){
+  // плитка текстуры с учётом реального размера
+  var key=(img.src?img.src.slice(-20):"")+"_"+sizeCm+"_"+S.view.scale.toFixed(3);
+  if(_patCache[key]) return _patCache[key];
+  var px=Math.max(4, sizeCm*S.view.scale);
+  var c=document.createElement("canvas"); c.width=px; c.height=px;
+  c.getContext("2d").drawImage(img,0,0,px,px);
+  var p=g.createPattern(c,"repeat"); _patCache[key]=p; return p;
+}
+
+/* ===================== Поиск объектов ===================== */
+function wallById(id){ return floor().walls.filter(function(w){return w.id===id;})[0]; }
+function roomById(id){ return floor().rooms.filter(function(r){return r.id===id;})[0]; }
+function itemById(id){ return floor().items.filter(function(i){return i.id===id;})[0]; }
+function openingById(id){ return floor().openings.filter(function(o){return o.id===id;})[0]; }
+
+function hitTest(wx,wy){
+  var f=floor(), tolP=8/S.view.scale;
+  // символы и мебель (сверху)
+  for(var i=f.items.length-1;i>=0;i--){ var it=f.items[i], def=CATALOG_INDEX[it.type]||{};
+    if(def.kind==="symbol"){ if(dist(wx,wy,it.x,it.y) < 16/S.view.scale) return {type:"item",id:it.id}; }
+    else { var p=rot(wx,wy,it.x,it.y,-(it.rot||0)); var w=(it.w||def.w||50)/2, d=(it.d||def.d||50)/2;
+      if(Math.abs(p.x-it.x)<=w && Math.abs(p.y-it.y)<=d) return {type:"item",id:it.id}; } }
+  // проёмы
+  for(var o=f.openings.length-1;o>=0;o--){ var op=f.openings[o], wl=wallById(op.wallId); if(!wl)continue;
+    var cx=wl.x1+(wl.x2-wl.x1)*op.t, cy=wl.y1+(wl.y2-wl.y1)*op.t; if(dist(wx,wy,cx,cy)<Math.max(op.width/2, 12/S.view.scale)) return {type:"opening",id:op.id}; }
+  // стены
+  for(var k=f.walls.length-1;k>=0;k--){ var w2=f.walls[k]; var si=segInfo(wx,wy,w2.x1,w2.y1,w2.x2,w2.y2);
+    if(si.dist <= w2.thickness/2 + tolP) return {type:"wall",id:w2.id, seg:si}; }
+  // комнаты
+  for(var r=f.rooms.length-1;r>=0;r--){ if(pointInPoly(wx,wy,f.rooms[r].pts)) return {type:"room",id:f.rooms[r].id}; }
+  return null;
+}
+function findEndpoint(wx,wy){
+  var f=floor(), tol=10/S.view.scale, best=tol, hit=null;
+  f.walls.forEach(function(w){
+    [["1",w.x1,w.y1],["2",w.x2,w.y2]].forEach(function(e){ var d=dist(wx,wy,e[1],e[2]); if(d<best){best=d; hit={wall:w,which:e[0],x:e[1],y:e[2]};} });
+  });
+  return hit;
+}
+
+/* ===================== Мышь / инструменты 2D ===================== */
+function evWorld(e){
+  var r=c2.getBoundingClientRect();
+  var sx=e.clientX-r.left, sy=e.clientY-r.top;
+  return {sx:sx, sy:sy, wx:W2X(sx), wy:W2Y(sy)};
+}
+c2.addEventListener("mousedown", onDown);
+c2.addEventListener("mousemove", onMove);
+window.addEventListener("mouseup", onUp);
+c2.addEventListener("contextmenu", function(e){ e.preventDefault(); if(S.draft) finishDraft(); });
+c2.addEventListener("wheel", function(e){
+  e.preventDefault();
+  var r=c2.getBoundingClientRect(), mx=e.clientX-r.left, my=e.clientY-r.top;
+  var wx=W2X(mx), wy=W2Y(my);
+  var f=Math.pow(1.0015, -e.deltaY);
+  S.view.scale=Math.max(0.05, Math.min(5, S.view.scale*f));
+  S.view.ox=mx - wx*S.view.scale; S.view.oy=my - wy*S.view.scale;
+  _patCache={}; requestDraw();
+},{passive:false});
+
+var panning=null;
+function onDown(e){
+  var p=evWorld(e);
+  // панорамирование: средняя кнопка или пробел-зажат или ПКМ без черновика
+  if(e.button===1 || (e.button===2 && !S.draft) || (e.button===0 && S.spaceDown)){
+    panning={sx:e.clientX, sy:e.clientY, ox:S.view.ox, oy:S.view.oy}; return;
+  }
+  if(e.button!==0) return;
+  var sp=snap({x:p.wx,y:p.wy});
+
+  if(S.tool==="wall" || S.tool==="room"){
+    if(!S.draft) S.draft={type:S.tool, pts:[sp]};
+    else {
+      // замыкание у первой точки
+      if(S.draft.pts.length>=2 && dist(sp.x,sp.y,S.draft.pts[0].x,S.draft.pts[0].y) < 12/S.view.scale){ finishDraft(true); return; }
+      S.draft.pts.push(sp);
+    }
+    requestDraw(); return;
+  }
+  if(S.tool==="measure"){
+    if(!S.measure || S.measure.b){ S.measure={a:sp, b:null}; } else { S.measure.b=sp; }
+    requestDraw(); return;
+  }
+  if(S.tool==="door" || S.tool==="window"){
+    var hit=hitTest(p.wx,p.wy);
+    if(hit && hit.type==="wall"){ addOpening(hit.id, hit.seg.t, S.tool); }
+    else setStatus("Кликни по стене, чтобы поставить "+(S.tool==="door"?"дверь":"окно"));
+    return;
+  }
+  if(S.tool==="place" && S.placingId){
+    placeItem(S.placingId, sp.x, sp.y); return;
+  }
+  if(S.tool==="erase"){
+    var h=hitTest(p.wx,p.wy); if(h){ deleteObject(h); } return;
+  }
+  // SELECT
+  var ep=findEndpoint(p.wx,p.wy);
+  if(ep){ // тянем узел (и все совпадающие)
+    S.drag={kind:"node", x0:p.wx,y0:p.wy, node:ep, group:collectNodes(ep.x,ep.y)};
+    select({type:"wall", id:ep.wall.id}); return;
+  }
+  var hh=hitTest(p.wx,p.wy);
+  if(hh){ select(hh);
+    S.drag={kind:"move", type:hh.type, id:hh.id, x0:p.wx, y0:p.wy, orig:snapshot(hh)};
+  } else { select(null); }
+  requestDraw();
+}
+function onMove(e){
+  var p=evWorld(e);
+  S.mouse.x=p.sx; S.mouse.y=p.sy; S.mouse.wx=p.wx; S.mouse.wy=p.wy;
+  document.getElementById("statusCoord").textContent="X "+Math.round(p.wx)+" · Y "+Math.round(p.wy)+" см";
+  if(panning){ S.view.ox=panning.ox+(e.clientX-panning.sx); S.view.oy=panning.oy+(e.clientY-panning.sy); requestDraw(); return; }
+  if(S.drag){ doDrag(p); requestDraw(); return; }
+  if(S.draft || S.measure) requestDraw();
+}
+function onUp(e){ if(panning){panning=null;} if(S.drag){ S.drag=null; save(); } }
+
+function collectNodes(x,y){
+  var list=[]; floor().walls.forEach(function(w){
+    if(dist(w.x1,w.y1,x,y)<0.5) list.push({w:w,which:"1"});
+    if(dist(w.x2,w.y2,x,y)<0.5) list.push({w:w,which:"2"});
+  }); return list;
+}
+function doDrag(p){
+  var d=S.drag;
+  if(d.kind==="node"){
+    var sp=snap({x:p.wx,y:p.wy});
+    d.group.forEach(function(n){ if(n.which==="1"){n.w.x1=sp.x;n.w.y1=sp.y;} else {n.w.x2=sp.x;n.w.y2=sp.y;} });
+    return;
+  }
+  if(d.kind==="move"){
+    var dx=p.wx-d.x0, dy=p.wy-d.y0;
+    if(d.type==="item"){ var it=itemById(d.id); var np=snap({x:d.orig.x+dx,y:d.orig.y+dy}); it.x=np.x; it.y=np.y; }
+    else if(d.type==="wall"){ var w=wallById(d.id); w.x1=d.orig.x1+dx; w.y1=d.orig.y1+dy; w.x2=d.orig.x2+dx; w.y2=d.orig.y2+dy; }
+    else if(d.type==="room"){ var r=roomById(d.id); r.pts.forEach(function(pt,i){ pt.x=d.orig.pts[i].x+dx; pt.y=d.orig.pts[i].y+dy; }); }
+    else if(d.type==="opening"){ var op=openingById(d.id), wl=wallById(op.wallId); var si=segInfo(p.wx,p.wy,wl.x1,wl.y1,wl.x2,wl.y2); op.t=si.t; }
+  }
+}
+function snapshot(hit){
+  if(hit.type==="item"){ var it=itemById(hit.id); return {x:it.x,y:it.y}; }
+  if(hit.type==="wall"){ var w=wallById(hit.id); return {x1:w.x1,y1:w.y1,x2:w.x2,y2:w.y2}; }
+  if(hit.type==="room"){ var r=roomById(hit.id); return {pts:r.pts.map(function(p){return {x:p.x,y:p.y};})}; }
+  return {};
+}
+function finishDraft(closed){
+  var d=S.draft; if(!d){return;}
+  if(d.type==="wall"){
+    var pts=d.pts.slice(); if(closed) pts.push(d.pts[0]);
+    for(var i=0;i<pts.length-1;i++){ var a=pts[i],b=pts[i+1]; if(dist(a.x,a.y,b.x,b.y)>1)
+      floor().walls.push({id:uid(),x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:S.wall.thickness,height:S.wall.height,texId:null,color:"#d7dce3"}); }
+  } else if(d.type==="room"){
+    if(d.pts.length>=3) floor().rooms.push({id:uid(), name:"Комната", pts:d.pts.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:"#3a4150", texSize:60, texMode:"tile"});
+  }
+  S.draft=null; save(); requestDraw(); refreshInspector();
+}
+
+/* ===================== Действия ===================== */
+function addOpening(wallId,t,type){
+  var w=wallById(wallId); var op={id:uid(),wallId:wallId,t:t,type:type,
+    width:type==="door"?90:140, height:type==="door"?200:120, sill:type==="door"?0:90, swing:1};
+  floor().openings.push(op); select({type:"opening",id:op.id}); save(); requestDraw();
+  setStatus((type==="door"?"Дверь":"Окно")+" добавлено");
+}
+function placeItem(typeId,x,y){
+  var def=CATALOG_INDEX[typeId]; if(!def) return;
+  var it={id:uid(), type:typeId, x:x, y:y, rot:0, color:def.color};
+  if(def.kind==="furniture"){ it.w=def.w; it.d=def.d; it.h=def.h; it.texId=null; it.texSize=40; }
+  floor().items.push(it); select({type:"item",id:it.id}); save(); requestDraw();
+}
+function deleteObject(sel){
+  var f=floor();
+  if(sel.type==="wall"){ f.walls=f.walls.filter(function(w){return w.id!==sel.id;}); f.openings=f.openings.filter(function(o){return o.wallId!==sel.id;}); }
+  else if(sel.type==="room"){ f.rooms=f.rooms.filter(function(r){return r.id!==sel.id;}); }
+  else if(sel.type==="item"){ f.items=f.items.filter(function(i){return i.id!==sel.id;}); }
+  else if(sel.type==="opening"){ f.openings=f.openings.filter(function(o){return o.id!==sel.id;}); }
+  if(S.selection && S.selection.id===sel.id) S.selection=null;
+  save(); requestDraw(); refreshInspector();
+}
+
+/* ===================== Выбор + инспектор ===================== */
+function select(sel){ S.selection=sel; refreshInspector(); requestDraw(); }
+function refreshInspector(){
+  var body=document.getElementById("inspBody");
+  var sel=S.selection;
+  if(!sel){ body.innerHTML='<p class="muted">Выбери объект на плане, чтобы менять его параметры.</p>'; return; }
+  var html="";
+  if(sel.type==="wall"){ var w=wallById(sel.id); if(!w){select(null);return;}
+    html+=title("Стена")
+      +numRow("Длина (см)", Math.round(dist(w.x1,w.y1,w.x2,w.y2)), "wallLen", true)
+      +numRow("Толщина (см)", w.thickness, "wallTh")
+      +numRow("Высота (см)", w.height, "wallH")
+      +texRow("Текстура стены","wallTex", w.texId, w.color)
+      +delBtn();
+  } else if(sel.type==="room"){ var r=roomById(sel.id);
+    html+=title("Комната")
+      +textRow("Название", r.name||"", "roomName")
+      +'<div class="row"><label>Площадь</label><b>'+(polyArea(r.pts)/10000).toFixed(2)+' м²</b></div>'
+      +texRow("Текстура пола","roomTex", r.floorTexId, r.floorColor)
+      +numRow("Размер плитки (см)", r.texSize||60, "roomTexSize")
+      +delBtn();
+  } else if(sel.type==="item"){ var it=itemById(sel.id), def=CATALOG_INDEX[it.type]||{};
+    html+=title(def.name||it.type);
+    if(def.kind==="furniture"){
+      html+=numRow("Ширина (см)", it.w, "itW")+numRow("Глубина (см)", it.d, "itD")+numRow("Высота (см)", it.h, "itH");
+    }
+    html+=numRow("Поворот (°)", it.rot||0, "itRot")
+      +'<div class="row"><label>Быстрый поворот</label><span><button data-rot="-90">⟲</button> <button data-rot="90">⟳</button></span></div>';
+    if(def.kind==="furniture") html+=texRow("Текстура/цвет","itTex", it.texId, it.color);
+    html+=delBtn();
+  } else if(sel.type==="opening"){ var op=openingById(sel.id);
+    html+=title(op.type==="door"?"Дверь":"Окно")
+      +numRow("Ширина (см)", op.width, "opW")+numRow("Высота (см)", op.height, "opH")
+      +numRow("Низ от пола (см)", op.sill, "opSill");
+    if(op.type==="door") html+='<div class="row"><label>Сторона</label><button data-swing="1">сменить</button></div>';
+    html+=delBtn();
+  }
+  body.innerHTML=html;
+  bindInspector();
+}
+function title(t){ return '<div class="row"><b>'+t+'</b></div>'; }
+function numRow(lbl,val,id,ro){ return '<div class="row"><label>'+lbl+'</label><input type="number" data-k="'+id+'" value="'+val+'"'+(ro?' disabled':'')+'></div>'; }
+function textRow(lbl,val,id){ return '<div class="row"><label>'+lbl+'</label></div><div class="row"><input type="text" class="full" data-k="'+id+'" value="'+(val||"").replace(/"/g,'&quot;')+'"></div>'; }
+function delBtn(){ return '<button class="danger wide" data-del="1" style="margin-top:8px">Удалить объект</button>'; }
+function texRow(lbl,id,texId,color){
+  var sw='<span class="swatch" style="background:'+(color||"#888")+'"></span>';
+  var thumb = texId&&S.project.textures[texId] ? '<img src="'+S.project.textures[texId].data+'" style="width:22px;height:22px;border-radius:5px;object-fit:cover;vertical-align:middle">' : sw;
+  return '<div class="row"><label>'+lbl+'</label>'+thumb+'</div>'
+    +'<div class="row"><button class="full" data-applytex="'+id+'">Применить выбранную текстуру</button></div>'
+    +'<div class="row"><button class="full" data-cleartex="'+id+'">Убрать текстуру</button><input type="color" data-color="'+id+'" value="'+(color||"#888888")+'"></div>';
+}
+function bindInspector(){
+  var body=document.getElementById("inspBody");
+  body.querySelectorAll("input[data-k]").forEach(function(inp){
+    inp.addEventListener("change", function(){ applyField(inp.getAttribute("data-k"), inp.value); });
+  });
+  body.querySelectorAll("button[data-rot]").forEach(function(b){ b.addEventListener("click", function(){ var it=itemById(S.selection.id); it.rot=((it.rot||0)+parseInt(b.getAttribute("data-rot"),10)+360)%360; save(); requestDraw(); refreshInspector(); }); });
+  body.querySelectorAll("button[data-swing]").forEach(function(b){ b.addEventListener("click", function(){ var op=openingById(S.selection.id); op.swing=(op.swing||1)*-1; save(); requestDraw(); }); });
+  var del=body.querySelector("button[data-del]"); if(del) del.addEventListener("click", function(){ deleteObject(S.selection); });
+  body.querySelectorAll("button[data-applytex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-applytex"), S.activeTexId); }); });
+  body.querySelectorAll("button[data-cleartex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-cleartex"), null); }); });
+  body.querySelectorAll("input[data-color]").forEach(function(inp){ inp.addEventListener("input", function(){ applyColor(inp.getAttribute("data-color"), inp.value); }); });
+}
+function applyField(k,v){
+  var num=parseFloat(v); var sel=S.selection;
+  if(k==="wallTh"){ wallById(sel.id).thickness=num; }
+  else if(k==="wallH"){ wallById(sel.id).height=num; }
+  else if(k==="roomName"){ roomById(sel.id).name=v; }
+  else if(k==="roomTexSize"){ roomById(sel.id).texSize=num; _patCache={}; }
+  else if(k==="itW"){ itemById(sel.id).w=num; }
+  else if(k==="itD"){ itemById(sel.id).d=num; }
+  else if(k==="itH"){ itemById(sel.id).h=num; }
+  else if(k==="itRot"){ itemById(sel.id).rot=num; }
+  else if(k==="opW"){ openingById(sel.id).width=num; }
+  else if(k==="opH"){ openingById(sel.id).height=num; }
+  else if(k==="opSill"){ openingById(sel.id).sill=num; }
+  save(); requestDraw();
+}
+function applyColor(target,color){
+  var sel=S.selection;
+  if(target==="wallTex") wallById(sel.id).color=color;
+  else if(target==="roomTex") roomById(sel.id).floorColor=color;
+  else if(target==="itTex") itemById(sel.id).color=color;
+  save(); requestDraw();
+}
+function applyTex(target,texId){
+  var sel=S.selection; if(!sel) return;
+  if(target==="wallTex") wallById(sel.id).texId=texId;
+  else if(target==="roomTex") roomById(sel.id).floorTexId=texId;
+  else if(target==="itTex") itemById(sel.id).texId=texId;
+  _patCache={}; save(); requestDraw(); refreshInspector();
+  setStatus(texId?"Текстура применена":"Текстура убрана");
+}
+
+/* ===================== Текстуры ===================== */
+function addTexture(file){
+  var reader=new FileReader();
+  reader.onload=function(){
+    var id=uid(); var img=new Image();
+    img.onload=function(){ S.project.textures[id]._img=img; _patCache={}; requestDraw(); };
+    S.project.textures[id]={name:file.name, data:reader.result, _img:null};
+    img.src=reader.result;
+    S.activeTexId=id; save(); renderTextureList();
+  };
+  reader.readAsDataURL(file);
+}
+function renderTextureList(){
+  var el=document.getElementById("textureList"); el.innerHTML="";
+  Object.keys(S.project.textures).forEach(function(id){
+    var t=S.project.textures[id];
+    if(!t._img){ var im=new Image(); im.onload=(function(ii){return function(){S.project.textures[ii]._img=im;_patCache={};requestDraw();};})(id); im.src=t.data; }
+    var d=document.createElement("div"); d.className="tex"+(S.activeTexId===id?" active":"");
+    d.innerHTML='<img src="'+t.data+'"><div class="nm">'+t.name+'</div>';
+    d.addEventListener("click", function(){ S.activeTexId=id; renderTextureList(); setStatus("Текстура выбрана — жми «Применить» в свойствах объекта"); });
+    el.appendChild(d);
+  });
+}
+
+/* ===================== 3D ===================== */
+function build3D(){
+  var host=document.getElementById("canvas3d");
+  if(!S.three){
+    var renderer=new THREE.WebGLRenderer({canvas:host, antialias:true, preserveDrawingBuffer:true});
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+    var scene=new THREE.Scene(); scene.background=new THREE.Color(0xaccbe6);
+    var camera=new THREE.PerspectiveCamera(55,1,0.05,2000);
+    var controls=new THREE.OrbitControls(camera, renderer.domElement);
+    controls.enableDamping=true; controls.dampingFactor=0.12; controls.screenSpacePanning=false;
+    scene.add(new THREE.HemisphereLight(0xffffff,0x4b5566,0.95));
+    var sun=new THREE.DirectionalLight(0xffffff,0.75); sun.position.set(8,14,6); scene.add(sun);
+    scene.add(new THREE.AmbientLight(0xffffff,0.25));
+    S.three={renderer:renderer,scene:scene,camera:camera,controls:controls,group:null,running:false, texCache:{}};
+  }
+  rebuild3D(true);
+}
+function texFor(id, repX, repY){
+  if(!id || !S.project.textures[id]) return null;
+  var t3=S.three.texCache[id];
+  if(!t3){ t3=new THREE.TextureLoader().load(S.project.textures[id].data); t3.wrapS=t3.wrapT=THREE.RepeatWrapping; S.three.texCache[id]=t3; }
+  var tex=t3.clone(); tex.wrapS=tex.wrapT=THREE.RepeatWrapping; tex.needsUpdate=true;
+  tex.repeat.set(repX||1, repY||1); return tex;
+}
+function rebuild3D(fit){
+  var T=S.three, f=floor();
+  if(T.group){ T.scene.remove(T.group); disposeGroup(T.group); }
+  var G=new THREE.Group(); T.group=G; T.scene.add(G);
+  var M=100; // см -> метры? нет: 1 ед = 1 см /100 -> используем метры
+  function m(cm){ return cm/100; }
+
+  // пол-основание
+  var b=bounds();
+  var ground=new THREE.Mesh(new THREE.PlaneGeometry(200,200), new THREE.MeshStandardMaterial({color:0x8fae6e}));
+  ground.rotation.x=-Math.PI/2; ground.position.set(m((b.minx+b.maxx)/2),-0.01,m((b.miny+b.maxy)/2)); G.add(ground);
+  var grid=new THREE.GridHelper(200,200,0x6b8f52,0x6b8f52); grid.material.opacity=0.25; grid.material.transparent=true;
+  grid.position.set(m((b.minx+b.maxx)/2),0,m((b.miny+b.maxy)/2)); G.add(grid);
+
+  // полы комнат
+  f.rooms.forEach(function(r){
+    var shape=new THREE.Shape();
+    r.pts.forEach(function(p,i){ if(i===0)shape.moveTo(m(p.x),m(p.y)); else shape.lineTo(m(p.x),m(p.y)); });
+    var geo=new THREE.ShapeGeometry(shape);
+    var size=r.texSize||60;
+    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(r.floorColor||"#8a929e"), roughness:0.9, side:THREE.DoubleSide});
+    var tex=texFor(r.floorTexId, 1,1);
+    if(tex){ // UV у ShapeGeometry в метрах -> повтор 100/size даёт одну плитку на size см
+      mat.map=tex; mat.color=new THREE.Color(0xffffff); tex.repeat.set(100/size,100/size);
+    }
+    var mesh=new THREE.Mesh(geo,mat); mesh.rotation.x=Math.PI/2; mesh.position.y=0.005; G.add(mesh);
+  });
+
+  // стены с проёмами
+  f.walls.forEach(function(w){
+    var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1) return;
+    var ang=Math.atan2(w.y2-w.y1, w.x2-w.x1);
+    var ops=f.openings.filter(function(o){return o.wallId===w.id;}).map(function(o){
+      return {a:o.t*L - o.width/2, b:o.t*L + o.width/2, sill:o.sill, top:o.sill+o.height};
+    }).sort(function(p,q){return p.a-q.a;});
+    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(w.color||"#d7dce3"), roughness:0.95});
+    var tex=texFor(w.texId, L/60, w.height/60);
+    if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); }
+    var pieces=[]; var cursor=0;
+    ops.forEach(function(o){
+      var oa=Math.max(0,o.a), ob=Math.min(L,o.b);
+      if(oa>cursor) pieces.push({a:cursor,b:oa,y0:0,y1:w.height}); // целый простенок
+      if(o.sill>0) pieces.push({a:oa,b:ob,y0:0,y1:o.sill});        // под окном
+      if(o.top<w.height) pieces.push({a:oa,b:ob,y0:o.top,y1:w.height}); // перемычка
+      cursor=Math.max(cursor,ob);
+    });
+    if(cursor<L) pieces.push({a:cursor,b:L,y0:0,y1:w.height});
+    pieces.forEach(function(pc){
+      var segL=pc.b-pc.a, segH=pc.y1-pc.y0; if(segL<=0||segH<=0) return;
+      var geo=new THREE.BoxGeometry(m(segL), m(segH), m(w.thickness));
+      var mesh=new THREE.Mesh(geo, mat);
+      var midAlong=(pc.a+pc.b)/2;
+      var cx=w.x1+Math.cos(ang)*midAlong, cy=w.y1+Math.sin(ang)*midAlong;
+      mesh.position.set(m(cx), m((pc.y0+pc.y1)/2), m(cy));
+      mesh.rotation.y=-ang; G.add(mesh);
+    });
+  });
+
+  // мебель и символы
+  f.items.forEach(function(it){
+    var def=CATALOG_INDEX[it.type]||{};
+    if(def.kind==="symbol"){
+      var col=new THREE.Color(it.color||def.color||"#ffb300");
+      var yy = (it.type==="light"||it.type==="lightC")? m(S.wall.height-5) : (def.scat==="wt"? m(10): m(it.type==="switch"?90:30));
+      var mk=new THREE.Mesh(new THREE.SphereGeometry(0.06,12,12), new THREE.MeshStandardMaterial({color:col, emissive:col.clone().multiplyScalar(0.3)}));
+      mk.position.set(m(it.x), yy, m(it.y)); G.add(mk);
+      return;
+    }
+    var geo=new THREE.BoxGeometry(m(it.w||def.w||50), m(it.h||def.h||50), m(it.d||def.d||50));
+    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(it.color||def.color||"#90a4ae"), roughness:0.8});
+    var tex=texFor(it.texId, (it.w||50)/(it.texSize||40), (it.h||50)/(it.texSize||40));
+    if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); }
+    var mesh=new THREE.Mesh(geo,mat);
+    mesh.position.set(m(it.x), m((it.h||def.h||50)/2), m(it.y));
+    mesh.rotation.y=-(it.rot||0)*Math.PI/180; G.add(mesh);
+  });
+
+  if(fit) fitCamera(b);
+}
+function polyBounds(pts){ var a=bounds2(pts); return {w:(a.maxx-a.minx),h:(a.maxy-a.miny)}; }
+function bounds2(pts){ var mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9; pts.forEach(function(p){mnx=Math.min(mnx,p.x);mny=Math.min(mny,p.y);mxx=Math.max(mxx,p.x);mxy=Math.max(mxy,p.y);}); return {minx:mnx,miny:mny,maxx:mxx,maxy:mxy}; }
+function fitCamera(b){
+  var T=S.three, cx=(b.minx+b.maxx)/200, cz=(b.miny+b.maxy)/200;
+  var r=Math.max((b.maxx-b.minx),(b.maxy-b.miny))/100 || 8;
+  T.camera.position.set(cx+r*0.9, r*0.9+2, cz+r*1.2);
+  T.controls.target.set(cx,1,cz); T.controls.update();
+}
+function disposeGroup(G){ G.traverse(function(o){ if(o.geometry)o.geometry.dispose(); if(o.material){ if(o.material.map)o.material.map.dispose(); o.material.dispose(); } }); }
+function start3DLoop(){ var T=S.three; if(T.running)return; T.running=true; (function loop(){ if(!T.running)return; T.controls.update(); T.renderer.render(T.scene,T.camera); requestAnimationFrame(loop); })(); }
+function stop3DLoop(){ if(S.three)S.three.running=false; }
+function resize3D(){ if(!S.three)return; var host=document.getElementById("canvas3d"); var w=host.clientWidth,h=host.clientHeight; S.three.renderer.setSize(w,h,false); S.three.camera.aspect=w/h; S.three.camera.updateProjectionMatrix(); }
+
+/* ===================== Экспорт ===================== */
+function exportPNG(){
+  // в 3D-режиме сохраняем скриншот сцены, иначе — чистый план
+  if(S.three && !document.getElementById("canvas3d").hidden){
+    S.three.renderer.render(S.three.scene, S.three.camera);
+    var url=S.three.renderer.domElement.toDataURL("image/png");
+    var a3=document.createElement("a"); a3.href=url; a3.download=(S.project.name||"dom")+"_3d.png"; a3.click();
+    setStatus("Скриншот 3D сохранён"); return;
+  }
+  var cv=renderPrintCanvas(1600);
+  var a=document.createElement("a"); a.href=cv.toDataURL("image/png"); a.download=(S.project.name||"plan")+"_план.png"; a.click();
+  setStatus("План сохранён в PNG");
+}
+function renderPrintCanvas(targetW){
+  var b=bounds(); var pad=120;
+  var bw=(b.maxx-b.minx)||800, bh=(b.maxy-b.miny)||600;
+  var sc=(targetW-pad*2)/bw;
+  var W=targetW, H=Math.round(bh*sc+pad*2);
+  var cv=document.createElement("canvas"); cv.width=W; cv.height=H;
+  var g=cv.getContext("2d");
+  g.fillStyle="#ffffff"; g.fillRect(0,0,W,H);
+  var ox=pad - b.minx*sc, oy=pad - b.miny*sc;
+  var sX=function(x){return x*sc+ox;}, sY=function(y){return y*sc+oy;};
+  var savedScale=S.view.scale, savedOx=S.view.ox, savedOy=S.view.oy;
+  S.view.scale=sc; S.view.ox=ox; S.view.oy=oy; _patCache={};
+  // временно рисуем на print-canvas напрямую
+  renderPrintPlan(g, sX, sY, W, H, sc);
+  S.view.scale=savedScale; S.view.ox=savedOx; S.view.oy=savedOy; _patCache={};
+  return cv;
+}
+function renderPrintPlan(g,sX,sY,W,H,sc){
+  var th=THEME_PRINT, f=floor();
+  // комнаты
+  f.rooms.forEach(function(r){ g.beginPath(); r.pts.forEach(function(p,i){ i?g.lineTo(sX(p.x),sY(p.y)):g.moveTo(sX(p.x),sY(p.y)); }); g.closePath(); g.fillStyle=r.floorColor&&r.floorColor!=="#3a4150"?lighten(r.floorColor):"#f7f9fb"; g.fill(); g.strokeStyle=th.roomLine; g.lineWidth=1; g.stroke();
+    var c=polyCentroid(r.pts); g.fillStyle="#111"; g.textAlign="center"; g.textBaseline="middle"; g.font="14px Arial"; g.fillText(r.name||"Комната", sX(c.x), sY(c.y)-9); g.fillStyle="#1455c0"; g.font="12px Arial"; g.fillText((polyArea(r.pts)/10000).toFixed(1)+" м²", sX(c.x), sY(c.y)+9); });
+  // стены
+  f.walls.forEach(function(w){ g.lineCap="round"; g.strokeStyle="#222"; g.lineWidth=Math.max(2,w.thickness*sc); g.beginPath(); g.moveTo(sX(w.x1),sY(w.y1)); g.lineTo(sX(w.x2),sY(w.y2)); g.stroke(); });
+  // проёмы (вырез белым)
+  f.openings.forEach(function(op){ var w=wallById(op.wallId); if(!w)return; var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1); var cx=w.x1+(w.x2-w.x1)*op.t, cy=w.y1+(w.y2-w.y1)*op.t; var hx=Math.cos(ang)*op.width/2, hy=Math.sin(ang)*op.width/2; g.strokeStyle="#fff"; g.lineCap="butt"; g.lineWidth=Math.max(2,(w.thickness+2)*sc); g.beginPath(); g.moveTo(sX(cx-hx),sY(cy-hy)); g.lineTo(sX(cx+hx),sY(cy+hy)); g.stroke(); g.strokeStyle="#1455c0"; g.lineWidth=1.5; g.beginPath(); g.moveTo(sX(cx-hx),sY(cy-hy)); g.lineTo(sX(cx+hx),sY(cy+hy)); g.stroke(); });
+  // размеры
+  f.walls.forEach(function(w){ var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1)return; var mx=(w.x1+w.x2)/2,my=(w.y1+w.y2)/2; var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1); var off=(w.thickness/2+18)/sc; var nx=Math.sin(ang), ny=-Math.cos(ang); g.save(); g.translate(sX(mx+nx*off),sY(my+ny*off)); var a=ang; if(a>Math.PI/2||a<-Math.PI/2)a+=Math.PI; g.rotate(a); g.fillStyle="#1455c0"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(fmtLen(L),0,0); g.restore(); });
+  // мебель/символы
+  f.items.forEach(function(it){ var def=CATALOG_INDEX[it.type]||{}; if(def.kind==="symbol"){ g.fillStyle=it.color||def.color||"#b26a00"; g.strokeStyle="#333"; g.lineWidth=1; g.beginPath(); g.arc(sX(it.x),sY(it.y),12,0,7); g.fill(); g.stroke(); g.fillStyle="#111"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(def.ico||"•",sX(it.x),sY(it.y)); return; } var w=(it.w||def.w||50),d=(it.d||def.d||50); g.save(); g.translate(sX(it.x),sY(it.y)); g.rotate((it.rot||0)*Math.PI/180); var pw=w*sc,pd=d*sc; g.fillStyle="#e9edf1"; g.strokeStyle="#5a6672"; g.lineWidth=1.2; g.fillRect(-pw/2,-pd/2,pw,pd); g.strokeRect(-pw/2,-pd/2,pw,pd); g.restore(); g.fillStyle="#333"; g.font="11px Arial"; g.textAlign="center"; g.textBaseline="middle"; if(Math.min(pw,pd)>24)g.fillText(def.name||it.type,sX(it.x),sY(it.y)); });
+  // рамка + штамп
+  g.strokeStyle="#333"; g.lineWidth=2; g.strokeRect(20,20,W-40,H-40);
+  g.fillStyle="#111"; g.textAlign="left"; g.font="bold 18px Arial"; g.fillText(S.project.name||"План", 34, 46);
+  g.font="12px Arial"; g.fillStyle="#555"; g.textAlign="right";
+  g.fillText("Этаж: "+floor().name+"   ·   "+new Date().toLocaleDateString()+"   ·   ДомДизайн", W-34, H-30);
+}
+function lighten(hex){ try{ var c=parseInt(hex.slice(1),16); var r=(c>>16)&255,gg=(c>>8)&255,b=c&255; r=Math.round(r+(255-r)*0.55); gg=Math.round(gg+(255-gg)*0.55); b=Math.round(b+(255-b)*0.55); return "rgb("+r+","+gg+","+b+")"; }catch(e){return "#f0f3f6";} }
+function exportPDF(){
+  var cv=renderPrintCanvas(2000);
+  var jsPDF=window.jspdf.jsPDF;
+  var landscape=cv.width>=cv.height;
+  var pdf=new jsPDF({orientation:landscape?"landscape":"portrait", unit:"mm", format:"a4"});
+  var pw=pdf.internal.pageSize.getWidth(), ph=pdf.internal.pageSize.getHeight();
+  var margin=8; var availW=pw-margin*2, availH=ph-margin*2;
+  var ratio=Math.min(availW/cv.width, availH/cv.height);
+  var iw=cv.width*ratio, ih=cv.height*ratio;
+  pdf.addImage(cv.toDataURL("image/jpeg",0.92),"JPEG",(pw-iw)/2,(ph-ih)/2,iw,ih);
+  pdf.save((S.project.name||"plan")+"_план.pdf");
+}
+
+/* ===================== Рендер-петля 2D ===================== */
+var needDraw=true;
+function requestDraw(){ needDraw=true; }
+function tick(){ if(needDraw && !document.getElementById("canvas2d").hidden){ render2D(ctx, THEME_SCREEN); needDraw=false; } requestAnimationFrame(tick); }
+
+/* ===================== UI ===================== */
+function setStatus(t){ document.getElementById("statusInfo").textContent=t; }
+function setTool(t){
+  S.tool=t; S.placingId=null; if(t!=="wall"&&t!=="room")S.draft=null;
+  document.querySelectorAll("#toolbar .tool").forEach(function(b){ b.classList.toggle("active", b.getAttribute("data-tool")===t); });
+  document.querySelectorAll(".cat-item").forEach(function(b){ b.classList.remove("active"); });
+  var hints={select:"Клик — выбрать · тяни узлы/объекты · колесо — зум · пробел+тащи — панорама",
+    wall:"Клик — точки стены · клик по старту или ПКМ — завершить",
+    room:"Обведи комнату кликами · клик по старту — замкнуть пол",
+    door:"Клик по стене — поставить дверь", window:"Клик по стене — поставить окно",
+    measure:"Два клика — измерить расстояние", erase:"Клик по объекту — удалить",
+    place:"Клик на плане — поставить элемент каталога"};
+  document.getElementById("hint2d").textContent=hints[t]||"";
+  requestDraw();
+}
+function buildCatalogUI(){
+  var catSel=document.getElementById("catalogCategory"); catSel.innerHTML="";
+  Object.keys(CATALOG).forEach(function(cat){ var o=document.createElement("option"); o.value=cat; o.textContent=cat; catSel.appendChild(o); });
+  catSel.addEventListener("change", function(){ renderCatalogItems(catSel.value); });
+  renderCatalogItems(catSel.value);
+}
+function renderCatalogItems(cat){
+  var box=document.getElementById("catalogItems"); box.innerHTML="";
+  CATALOG[cat].forEach(function(it){
+    var d=document.createElement("div"); d.className="cat-item"; d.innerHTML='<span class="ico">'+it.ico+'</span>'+it.name;
+    d.addEventListener("click", function(){ S.placingId=it.id; setTool("place"); d.classList.add("active"); setStatus("Поставь «"+it.name+"» кликом на плане"); });
+    box.appendChild(d);
+  });
+}
+function buildFloorUI(){
+  var sel=document.getElementById("floorSelect"); sel.innerHTML="";
+  S.project.floors.forEach(function(f){ var o=document.createElement("option"); o.value=f.id; o.textContent=f.name; sel.appendChild(o); });
+  sel.value=S.floorId;
+  sel.onchange=function(){ S.floorId=sel.value; S.selection=null; centerView(); requestDraw(); refreshInspector(); if(!document.getElementById("canvas3d").hidden) rebuild3D(true); };
+}
+
+function setupUI(){
+  document.querySelectorAll("#toolbar .tool").forEach(function(b){ b.addEventListener("click", function(){ setTool(b.getAttribute("data-tool")); }); });
+  document.getElementById("mode2d").addEventListener("click", function(){ showMode("2d"); });
+  document.getElementById("mode3d").addEventListener("click", function(){ showMode("3d"); });
+  document.getElementById("snapGrid").addEventListener("change", function(e){ S.grid.snap=e.target.checked; });
+  document.getElementById("gridStep").addEventListener("change", function(e){ S.grid.step=Math.max(1,parseInt(e.target.value,10)||10); requestDraw(); });
+  document.getElementById("wallHeight").addEventListener("change", function(e){ S.wall.height=parseInt(e.target.value,10)||270; });
+  document.getElementById("wallThickness").addEventListener("change", function(e){ S.wall.thickness=parseInt(e.target.value,10)||12; });
+  document.getElementById("btnNew").addEventListener("click", function(){ if(confirm("Начать новый проект? Текущий будет очищен (сделай «Сохранить», если нужно).")){ newProject(true); buildFloorUI(); renderTextureList(); refreshInspector(); requestDraw(); } });
+  document.getElementById("btnSave").addEventListener("click", downloadJSON);
+  document.getElementById("btnLoad").addEventListener("click", function(){ document.getElementById("fileInput").click(); });
+  document.getElementById("fileInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(!fl)return; var rd=new FileReader(); rd.onload=function(){ try{ S.project=JSON.parse(rd.result); S.floorId=S.project.floors[0].id; if(!S.project.textures)S.project.textures={}; S.selection=null; if(S.three){S.three.texCache={};} buildFloorUI(); renderTextureList(); centerView(); requestDraw(); refreshInspector(); setStatus("Проект загружен"); }catch(err){ alert("Не удалось открыть файл"); } }; rd.readAsText(fl); e.target.value=""; });
+  document.getElementById("addFloor").addEventListener("click", function(){ var f=emptyFloor("Этаж "+(S.project.floors.length+1)); S.project.floors.push(f); S.floorId=f.id; buildFloorUI(); centerView(); requestDraw(); refreshInspector(); });
+  document.getElementById("btnPng").addEventListener("click", exportPNG);
+  document.getElementById("btnPdf").addEventListener("click", exportPDF);
+  document.getElementById("btnAddTexture").addEventListener("click", function(){ document.getElementById("texInput").click(); });
+  document.getElementById("texInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(fl) addTexture(fl); e.target.value=""; });
+
+  // клавиатура
+  window.addEventListener("keydown", function(e){
+    if(e.target.tagName==="INPUT"||e.target.tagName==="SELECT") return;
+    if(e.code==="Space"){ S.spaceDown=true; }
+    var map={KeyV:"select",KeyW:"wall",KeyR:"room",KeyD:"door",KeyO:"window",KeyM:"measure"};
+    if(map[e.code]) setTool(map[e.code]);
+    if(e.code==="Escape"){ S.draft=null; S.measure=null; setTool("select"); }
+    if((e.code==="Delete"||e.code==="Backspace") && S.selection){ deleteObject(S.selection); }
+    if(e.code==="Enter" && S.draft){ finishDraft(false); }
+  });
+  window.addEventListener("keyup", function(e){ if(e.code==="Space")S.spaceDown=false; });
+}
+
+function showMode(mode){
+  var c2d=document.getElementById("canvas2d"), c3d=document.getElementById("canvas3d");
+  var h2=document.getElementById("hint2d"), h3=document.getElementById("hint3d");
+  document.getElementById("mode2d").classList.toggle("active", mode==="2d");
+  document.getElementById("mode3d").classList.toggle("active", mode==="3d");
+  if(mode==="3d"){
+    c2d.hidden=true; c3d.hidden=false; h2.hidden=true; h3.hidden=false;
+    build3D(); resize3D(); rebuild3D(true); start3DLoop();
+    setStatus("3D построено");
+  }else{
+    stop3DLoop(); c3d.hidden=true; c2d.hidden=false; h2.hidden=false; h3.hidden=true;
+    resize2D(); requestDraw();
+  }
+}
+
+/* ===================== Старт ===================== */
+function init(){
+  if(!load()) newProject(true);
+  if(!S.project.textures) S.project.textures={};
+  buildCatalogUI(); buildFloorUI(); setupUI();
+  renderTextureList(); refreshInspector();
+  var stage=document.getElementById("stage");
+  if(window.ResizeObserver){ new ResizeObserver(function(){ resize2D(); resize3D(); centerViewIfEmptyOnce(); requestDraw(); }).observe(stage); }
+  window.addEventListener("resize", function(){ resize2D(); resize3D(); requestDraw(); });
+  resize2D(); centerView(); setTool("select"); requestDraw(); tick();
+  setStatus("Готово. Рисуй стены (W) или открой 3D.");
+}
+var _centeredOnce=false;
+function centerViewIfEmptyOnce(){ if(!_centeredOnce){ _centeredOnce=true; centerView(); } }
+document.addEventListener("DOMContentLoaded", init);
+
+})();

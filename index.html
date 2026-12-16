@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ДомДизайн — конструктор плана и 3D</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ===== Верхняя панель ===== -->
+  <header id="topbar">
+    <div class="brand">🏠 ДомДизайн</div>
+
+    <div class="modes">
+      <button id="mode2d" class="mode active" title="Чертёж (план)">2D план</button>
+      <button id="mode3d" class="mode" title="Трёхмерный вид">3D вид</button>
+    </div>
+
+    <div class="spacer"></div>
+
+    <div class="topactions">
+      <label class="field">Этаж
+        <select id="floorSelect"></select>
+      </label>
+      <button id="addFloor" title="Добавить этаж">+ этаж</button>
+      <span class="divider"></span>
+      <button id="btnNew" title="Новый проект">Новый</button>
+      <button id="btnSave" title="Сохранить в файл .json">Сохранить</button>
+      <button id="btnLoad" title="Открыть файл .json">Открыть</button>
+      <input type="file" id="fileInput" accept="application/json" hidden>
+      <span class="divider"></span>
+      <button id="btnPng" title="Экспорт плана в PNG">PNG</button>
+      <button id="btnPdf" title="Экспорт плана в PDF">PDF</button>
+    </div>
+  </header>
+
+  <!-- ===== Основная рабочая зона ===== -->
+  <div id="workspace">
+
+    <!-- Левая панель инструментов -->
+    <aside id="toolbar">
+      <div class="tool-group" data-group="Инструменты">
+        <button class="tool active" data-tool="select" title="Выбор / перемещение (V)">✱<span>Выбор</span></button>
+        <button class="tool" data-tool="wall"   title="Рисовать стены (W)">▁<span>Стена</span></button>
+        <button class="tool" data-tool="room"   title="Комната / пол (R)">▣<span>Комната</span></button>
+        <button class="tool" data-tool="door"   title="Дверь (D)">🚪<span>Дверь</span></button>
+        <button class="tool" data-tool="window" title="Окно (O)">🪟<span>Окно</span></button>
+        <button class="tool" data-tool="measure" title="Линейка (M)">📏<span>Замер</span></button>
+        <button class="tool" data-tool="erase"  title="Удалить (Del)">🗑<span>Удалить</span></button>
+      </div>
+
+      <div class="tool-group" data-group="Каталог">
+        <select id="catalogCategory"></select>
+        <div id="catalogItems" class="catalog"></div>
+      </div>
+
+      <div class="tool-group" data-group="Сетка">
+        <label class="chk"><input type="checkbox" id="snapGrid" checked> Привязка к сетке</label>
+        <label class="field">Шаг, см <input type="number" id="gridStep" value="10" min="1" max="100" step="1"></label>
+        <label class="field">Высота стен, см <input type="number" id="wallHeight" value="270" min="100" max="600" step="5"></label>
+        <label class="field">Толщина стен, см <input type="number" id="wallThickness" value="12" min="5" max="60" step="1"></label>
+      </div>
+    </aside>
+
+    <!-- Холсты -->
+    <main id="stage">
+      <canvas id="canvas2d"></canvas>
+      <canvas id="canvas3d" hidden></canvas>
+      <div id="hint2d" class="hint"></div>
+      <div id="hint3d" class="hint" hidden>ЛКМ — вращать · ПКМ — панорама · колесо — зум</div>
+      <div id="scalebar"></div>
+    </main>
+
+    <!-- Правая панель свойств -->
+    <aside id="inspector">
+      <div class="insp-title">Свойства</div>
+      <div id="inspBody" class="insp-body">
+        <p class="muted">Выбери объект на плане, чтобы менять его параметры.</p>
+      </div>
+
+      <div class="insp-title">Материалы и текстуры</div>
+      <div class="insp-body">
+        <button id="btnAddTexture" class="wide">+ Загрузить текстуру (картинку)</button>
+        <input type="file" id="texInput" accept="image/*" hidden>
+        <div id="textureList" class="texlist"></div>
+      </div>
+    </aside>
+  </div>
+
+  <footer id="statusbar">
+    <span id="statusCoord">—</span>
+    <span class="spacer"></span>
+    <span id="statusInfo">Готово</span>
+  </footer>
+</div>
+
+<!-- Библиотеки (локально, без интернета) -->
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script src="vendor/jspdf.umd.min.js"></script>
+
+<!-- Приложение -->
+<script src="js/catalog.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
