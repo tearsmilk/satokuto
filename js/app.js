@@ -32,14 +32,21 @@ function emptyFloor(name){
 function newProject(withSample){
   var p = {name:"Мой дом", units:"см", textures:{}, floors:[emptyFloor("Этаж 1")]};
   S.project = p; S.floorId = p.floors[0].id;
-  if(withSample) addSampleRoom();
+  ensureSite();
+  if(withSample){ addSampleRoom(); addSampleSite(); }
   S.selection=null; S.draft=null; S.measure=null;
   centerView();
 }
-function floor(){ // активный этаж
+var SITE_ID="__site__";
+function ensureSite(){
+  if(!S.project.site) S.project.site={id:SITE_ID, name:"Участок", isSite:true, walls:[], rooms:[], openings:[], items:[]};
+}
+function floor(){ // активный контекст редактирования: участок или этаж дома
+  if(S.floorId===SITE_ID){ ensureSite(); return S.project.site; }
   var f = S.project.floors.filter(function(x){return x.id===S.floorId;})[0];
   return f || S.project.floors[0];
 }
+function floorHeight(f){ var h=0; f.walls.forEach(function(w){ if(w.height>h)h=w.height; }); return h||270; }
 function addSampleRoom(){
   var f=floor(), H=S.wall.height, T=S.wall.thickness;
   var pts=[{x:0,y:0},{x:500,y:0},{x:500,y:400},{x:0,y:400}];
@@ -52,6 +59,16 @@ function addSampleRoom(){
   f.openings.push({id:uid(), wallId:f.walls[0].id, t:0.5, width:90, height:200, sill:0, type:"door", swing:1});
   // окно во второй
   f.openings.push({id:uid(), wallId:f.walls[1].id, t:0.5, width:140, height:120, sill:90, type:"window"});
+}
+function addSampleSite(){
+  ensureSite(); var s=S.project.site;
+  var P=[{x:-500,y:-400},{x:1100,y:-400},{x:1100,y:800},{x:-500,y:800}];
+  s.rooms.push({id:uid(), name:"Газон", pts:P.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:"#6f9e54", texSize:100, texMode:"tile"});
+  for(var i=0;i<4;i++){ var a=P[i], b=P[(i+1)%4];
+    s.walls.push({id:uid(), x1:a.x,y1:a.y,x2:b.x,y2:b.y, thickness:6, height:150, texId:null, color:"#7a6a55"}); }
+  function put(id,x,y){ var d=CATALOG_INDEX[id]; s.items.push({id:uid(),type:id,x:x,y:y,rot:0,color:d.color,w:d.w,d:d.d,h:d.h,texId:null,texSize:40}); }
+  put("tree",-300,-200); put("conifer",900,-220); put("tree_sm",-320,650); put("bush",700,650);
+  put("bench",250,620); put("lamp",-300,500);
 }
 
 /* ===================== Хранение ===================== */
@@ -97,6 +114,18 @@ function bounds(){
   f.walls.forEach(function(w){ ext(w.x1,w.y1); ext(w.x2,w.y2); });
   f.rooms.forEach(function(r){ r.pts.forEach(function(p){ext(p.x,p.y);}); });
   f.items.forEach(function(it){ ext(it.x,it.y); });
+  if(!any){ return {minx:-100,miny:-100,maxx:600,maxy:500}; }
+  return {minx:minx,miny:miny,maxx:maxx,maxy:maxy};
+}
+function boundsAll(){
+  var minx=1e9,miny=1e9,maxx=-1e9,maxy=-1e9, any=false;
+  function ext(x,y){ any=true; if(x<minx)minx=x; if(y<miny)miny=y; if(x>maxx)maxx=x; if(y>maxy)maxy=y; }
+  var ctxs=S.project.floors.slice(); if(S.project.site) ctxs.push(S.project.site);
+  ctxs.forEach(function(f){
+    f.walls.forEach(function(w){ ext(w.x1,w.y1); ext(w.x2,w.y2); });
+    f.rooms.forEach(function(r){ r.pts.forEach(function(p){ext(p.x,p.y);}); });
+    f.items.forEach(function(it){ ext(it.x,it.y); });
+  });
   if(!any){ return {minx:-100,miny:-100,maxx:600,maxy:500}; }
   return {minx:minx,miny:miny,maxx:maxx,maxy:maxy};
 }
@@ -271,6 +300,20 @@ function drawOpening(g, th, op, X, Y){
 }
 function drawItem(g, th, it, X, Y){
   var def=CATALOG_INDEX[it.type]||{};
+  if(def.o3d==="tree"||def.o3d==="conifer"||def.o3d==="bush"||def.o3d==="flowerbed"){
+    var R=Math.max(3,(it.w||def.w||100)/2*S.view.scale);
+    g.globalAlpha=0.85; g.fillStyle=it.color||def.color||"#4c8a3a";
+    g.beginPath(); g.arc(X(it.x),Y(it.y),R,0,7); g.fill(); g.globalAlpha=1;
+    g.strokeStyle="rgba(0,40,0,.55)"; g.lineWidth=1.5; g.stroke();
+    g.fillStyle="rgba(0,35,0,.55)"; g.beginPath(); g.arc(X(it.x),Y(it.y),Math.max(2,R*0.14),0,7); g.fill();
+    return;
+  }
+  if(def.o3d==="lamp"){
+    g.fillStyle=it.color||def.color||"#ffd54f"; g.strokeStyle="rgba(0,0,0,.45)"; g.lineWidth=1;
+    g.beginPath(); g.arc(X(it.x),Y(it.y),8,0,7); g.fill(); g.stroke();
+    g.fillStyle="#333"; g.font="11px -apple-system,Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText("☀", X(it.x), Y(it.y)+1);
+    return;
+  }
   if(def.kind==="symbol"){
     var r=12;
     g.fillStyle=it.color||def.color||th.symbol; g.strokeStyle="rgba(0,0,0,.4)"; g.lineWidth=1;
@@ -470,12 +513,14 @@ function snapshot(hit){
 }
 function finishDraft(closed){
   var d=S.draft; if(!d){return;}
+  var isSite=floor().isSite;
   if(d.type==="wall"){
     var pts=d.pts.slice(); if(closed) pts.push(d.pts[0]);
+    var th=isSite?6:S.wall.thickness, ht=isSite?150:S.wall.height, col=isSite?"#7a6a55":"#d7dce3";
     for(var i=0;i<pts.length-1;i++){ var a=pts[i],b=pts[i+1]; if(dist(a.x,a.y,b.x,b.y)>1)
-      floor().walls.push({id:uid(),x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:S.wall.thickness,height:S.wall.height,texId:null,color:"#d7dce3"}); }
+      floor().walls.push({id:uid(),x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:th,height:ht,texId:null,color:col}); }
   } else if(d.type==="room"){
-    if(d.pts.length>=3) floor().rooms.push({id:uid(), name:"Комната", pts:d.pts.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:"#3a4150", texSize:60, texMode:"tile"});
+    if(d.pts.length>=3) floor().rooms.push({id:uid(), name:isSite?"Зона":"Комната", pts:d.pts.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:isSite?"#6f9e54":"#3a4150", texSize:isSite?100:60, texMode:"tile"});
   }
   S.draft=null; save(); requestDraw(); refreshInspector();
 }
@@ -518,11 +563,16 @@ function refreshInspector(){
       +texRow("Текстура стены","wallTex", w.texId, w.color)
       +delBtn();
   } else if(sel.type==="room"){ var r=roomById(sel.id);
-    html+=title("Комната")
+    html+=title(floor().isSite?"Зона участка":"Комната")
       +textRow("Название", r.name||"", "roomName")
       +'<div class="row"><label>Площадь</label><b>'+(polyArea(r.pts)/10000).toFixed(2)+' м²</b></div>'
-      +texRow("Текстура пола","roomTex", r.floorTexId, r.floorColor)
+      +texRow(floor().isSite?"Покрытие":"Текстура пола","roomTex", r.floorTexId, r.floorColor)
       +numRow("Размер плитки (см)", r.texSize||60, "roomTexSize")
+      +'<div class="row"><label>Быстрое покрытие</label></div>'
+      +'<div class="row" style="flex-wrap:wrap;gap:5px;justify-content:flex-start">'
+        +zoneBtn("Газон","#6f9e54")+zoneBtn("Плитка","#9aa0a6")+zoneBtn("Вода","#3f93c7")
+        +zoneBtn("Песок","#d9c08a")+zoneBtn("Терраса","#9c7a4e")+zoneBtn("Асфальт","#4a4f55")
+      +'</div>'
       +delBtn();
   } else if(sel.type==="item"){ var it=itemById(sel.id), def=CATALOG_INDEX[it.type]||{};
     html+=title(def.name||it.type);
@@ -547,6 +597,7 @@ function title(t){ return '<div class="row"><b>'+t+'</b></div>'; }
 function numRow(lbl,val,id,ro){ return '<div class="row"><label>'+lbl+'</label><input type="number" data-k="'+id+'" value="'+val+'"'+(ro?' disabled':'')+'></div>'; }
 function textRow(lbl,val,id){ return '<div class="row"><label>'+lbl+'</label></div><div class="row"><input type="text" class="full" data-k="'+id+'" value="'+(val||"").replace(/"/g,'&quot;')+'"></div>'; }
 function delBtn(){ return '<button class="danger wide" data-del="1" style="margin-top:8px">Удалить объект</button>'; }
+function zoneBtn(name,color){ return '<button data-zone="'+color+'" style="padding:4px 8px;font-size:12px"><span class="swatch" style="width:13px;height:13px;margin-right:4px;background:'+color+'"></span>'+name+'</button>'; }
 function texRow(lbl,id,texId,color){
   var sw='<span class="swatch" style="background:'+(color||"#888")+'"></span>';
   var thumb = texId&&S.project.textures[texId] ? '<img src="'+S.project.textures[texId].data+'" style="width:22px;height:22px;border-radius:5px;object-fit:cover;vertical-align:middle">' : sw;
@@ -562,6 +613,7 @@ function bindInspector(){
   body.querySelectorAll("button[data-rot]").forEach(function(b){ b.addEventListener("click", function(){ var it=itemById(S.selection.id); it.rot=((it.rot||0)+parseInt(b.getAttribute("data-rot"),10)+360)%360; save(); requestDraw(); refreshInspector(); }); });
   body.querySelectorAll("button[data-swing]").forEach(function(b){ b.addEventListener("click", function(){ var op=openingById(S.selection.id); op.swing=(op.swing||1)*-1; save(); requestDraw(); }); });
   var del=body.querySelector("button[data-del]"); if(del) del.addEventListener("click", function(){ deleteObject(S.selection); });
+  body.querySelectorAll("button[data-zone]").forEach(function(b){ b.addEventListener("click", function(){ var r=roomById(S.selection.id); r.floorColor=b.getAttribute("data-zone"); r.floorTexId=null; _patCache={}; save(); requestDraw(); refreshInspector(); }); });
   body.querySelectorAll("button[data-applytex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-applytex"), S.activeTexId); }); });
   body.querySelectorAll("button[data-cleartex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-cleartex"), null); }); });
   body.querySelectorAll("input[data-color]").forEach(function(inp){ inp.addEventListener("input", function(){ applyColor(inp.getAttribute("data-color"), inp.value); }); });
@@ -636,7 +688,6 @@ function build3D(){
     scene.add(new THREE.AmbientLight(0xffffff,0.25));
     S.three={renderer:renderer,scene:scene,camera:camera,controls:controls,group:null,running:false, texCache:{}};
   }
-  rebuild3D(true);
 }
 function texFor(id, repX, repY){
   if(!id || !S.project.textures[id]) return null;
@@ -646,49 +697,60 @@ function texFor(id, repX, repY){
   tex.repeat.set(repX||1, repY||1); return tex;
 }
 function rebuild3D(fit){
-  var T=S.three, f=floor();
+  var T=S.three;
   if(T.group){ T.scene.remove(T.group); disposeGroup(T.group); }
   var G=new THREE.Group(); T.group=G; T.scene.add(G);
-  var M=100; // см -> метры? нет: 1 ед = 1 см /100 -> используем метры
   function m(cm){ return cm/100; }
 
-  // пол-основание
-  var b=bounds();
-  var ground=new THREE.Mesh(new THREE.PlaneGeometry(200,200), new THREE.MeshStandardMaterial({color:0x8fae6e}));
-  ground.rotation.x=-Math.PI/2; ground.position.set(m((b.minx+b.maxx)/2),-0.01,m((b.miny+b.maxy)/2)); G.add(ground);
-  var grid=new THREE.GridHelper(200,200,0x6b8f52,0x6b8f52); grid.material.opacity=0.25; grid.material.transparent=true;
-  grid.position.set(m((b.minx+b.maxx)/2),0,m((b.miny+b.maxy)/2)); G.add(grid);
+  // террейн (земля участка)
+  var b=boundsAll();
+  var gcx=m((b.minx+b.maxx)/2), gcz=m((b.miny+b.maxy)/2);
+  var span=Math.max((b.maxx-b.minx),(b.maxy-b.miny))/100 || 10;
+  var terr=Math.max(30, span*1.8);
+  var ground=new THREE.Mesh(new THREE.PlaneGeometry(terr,terr), new THREE.MeshStandardMaterial({color:0x7fa05a, roughness:1}));
+  ground.rotation.x=-Math.PI/2; ground.position.set(gcx,-0.02,gcz); G.add(ground);
+  var grid=new THREE.GridHelper(terr, Math.max(10,Math.round(terr)), 0x6b8f52,0x6b8f52);
+  grid.material.opacity=0.18; grid.material.transparent=true; grid.position.set(gcx,0,gcz); G.add(grid);
 
-  // полы комнат
-  f.rooms.forEach(function(r){
+  // участок на уровне земли, затем этажи дома стопкой
+  if(S.project.site) buildContext(G, S.project.site, 0, true, m);
+  var base=0;
+  S.project.floors.forEach(function(f){ buildContext(G, f, base, false, m); base+=floorHeight(f); });
+
+  if(fit) fitCamera(b);
+}
+
+function buildContext(G, ctx, baseYcm, isSite, m){
+  var by=m(baseYcm);
+
+  // полы / зоны участка
+  ctx.rooms.forEach(function(r){
     var shape=new THREE.Shape();
     r.pts.forEach(function(p,i){ if(i===0)shape.moveTo(m(p.x),m(p.y)); else shape.lineTo(m(p.x),m(p.y)); });
     var geo=new THREE.ShapeGeometry(shape);
     var size=r.texSize||60;
-    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(r.floorColor||"#8a929e"), roughness:0.9, side:THREE.DoubleSide});
+    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(r.floorColor||"#8a929e"), roughness:0.92, side:THREE.DoubleSide});
     var tex=texFor(r.floorTexId, 1,1);
-    if(tex){ // UV у ShapeGeometry в метрах -> повтор 100/size даёт одну плитку на size см
-      mat.map=tex; mat.color=new THREE.Color(0xffffff); tex.repeat.set(100/size,100/size);
-    }
-    var mesh=new THREE.Mesh(geo,mat); mesh.rotation.x=Math.PI/2; mesh.position.y=0.005; G.add(mesh);
+    if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); tex.repeat.set(100/size,100/size); }
+    var mesh=new THREE.Mesh(geo,mat); mesh.rotation.x=Math.PI/2; mesh.position.y=by+(isSite?0.01:0.006); G.add(mesh);
   });
 
-  // стены с проёмами
-  f.walls.forEach(function(w){
+  // стены / заборы с проёмами
+  ctx.walls.forEach(function(w){
     var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1) return;
     var ang=Math.atan2(w.y2-w.y1, w.x2-w.x1);
-    var ops=f.openings.filter(function(o){return o.wallId===w.id;}).map(function(o){
+    var ops=ctx.openings.filter(function(o){return o.wallId===w.id;}).map(function(o){
       return {a:o.t*L - o.width/2, b:o.t*L + o.width/2, sill:o.sill, top:o.sill+o.height};
     }).sort(function(p,q){return p.a-q.a;});
-    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(w.color||"#d7dce3"), roughness:0.95});
+    var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(w.color||(isSite?"#7a6a55":"#d7dce3")), roughness:0.95});
     var tex=texFor(w.texId, L/60, w.height/60);
     if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); }
     var pieces=[]; var cursor=0;
     ops.forEach(function(o){
       var oa=Math.max(0,o.a), ob=Math.min(L,o.b);
-      if(oa>cursor) pieces.push({a:cursor,b:oa,y0:0,y1:w.height}); // целый простенок
-      if(o.sill>0) pieces.push({a:oa,b:ob,y0:0,y1:o.sill});        // под окном
-      if(o.top<w.height) pieces.push({a:oa,b:ob,y0:o.top,y1:w.height}); // перемычка
+      if(oa>cursor) pieces.push({a:cursor,b:oa,y0:0,y1:w.height});
+      if(o.sill>0) pieces.push({a:oa,b:ob,y0:0,y1:o.sill});
+      if(o.top<w.height) pieces.push({a:oa,b:ob,y0:o.top,y1:w.height});
       cursor=Math.max(cursor,ob);
     });
     if(cursor<L) pieces.push({a:cursor,b:L,y0:0,y1:w.height});
@@ -698,31 +760,51 @@ function rebuild3D(fit){
       var mesh=new THREE.Mesh(geo, mat);
       var midAlong=(pc.a+pc.b)/2;
       var cx=w.x1+Math.cos(ang)*midAlong, cy=w.y1+Math.sin(ang)*midAlong;
-      mesh.position.set(m(cx), m((pc.y0+pc.y1)/2), m(cy));
+      mesh.position.set(m(cx), by+m((pc.y0+pc.y1)/2), m(cy));
       mesh.rotation.y=-ang; G.add(mesh);
     });
   });
 
-  // мебель и символы
-  f.items.forEach(function(it){
+  // предметы: деревья, фонари, символы, мебель
+  ctx.items.forEach(function(it){
     var def=CATALOG_INDEX[it.type]||{};
+    var ox=m(it.x), oz=m(it.y);
+    if(def.o3d==="tree"||def.o3d==="conifer"||def.o3d==="bush"||def.o3d==="flowerbed"){
+      var crownD=m(it.w||def.w||300), H=m(it.h||def.h||400);
+      var cmat=new THREE.MeshStandardMaterial({color:new THREE.Color(it.color||def.color||"#4c8a3a"), roughness:1});
+      if(def.o3d==="bush"||def.o3d==="flowerbed"){
+        var sp=new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.05,crownD/2),10,8), cmat);
+        sp.scale.y=0.7; sp.position.set(ox, by+crownD*0.34, oz); G.add(sp); return;
+      }
+      var trunkH=H*0.42, tr=Math.max(0.02,crownD*0.05);
+      var trunk=new THREE.Mesh(new THREE.CylinderGeometry(tr,tr*1.25,trunkH,8), new THREE.MeshStandardMaterial({color:0x6b4f2a,roughness:1}));
+      trunk.position.set(ox, by+trunkH/2, oz); G.add(trunk);
+      var crown;
+      if(def.o3d==="conifer"){ crown=new THREE.Mesh(new THREE.ConeGeometry(crownD/2, Math.max(0.1,H-trunkH), 10), cmat); crown.position.set(ox, by+trunkH+(H-trunkH)/2, oz); }
+      else { crown=new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.05,crownD/2),12,10), cmat); crown.position.set(ox, by+trunkH+crownD/2*0.9, oz); }
+      G.add(crown); return;
+    }
+    if(def.o3d==="lamp"){
+      var H2=m(it.h||def.h||300), pr=m(4);
+      var pole=new THREE.Mesh(new THREE.CylinderGeometry(pr,pr,H2,8), new THREE.MeshStandardMaterial({color:0x333333,roughness:0.6}));
+      pole.position.set(ox, by+H2/2, oz); G.add(pole);
+      var bulb=new THREE.Mesh(new THREE.SphereGeometry(m(9),10,10), new THREE.MeshStandardMaterial({color:0xfff2b0, emissive:0xffe066, emissiveIntensity:0.8}));
+      bulb.position.set(ox, by+H2, oz); G.add(bulb); return;
+    }
     if(def.kind==="symbol"){
       var col=new THREE.Color(it.color||def.color||"#ffb300");
       var yy = (it.type==="light"||it.type==="lightC")? m(S.wall.height-5) : (def.scat==="wt"? m(10): m(it.type==="switch"?90:30));
       var mk=new THREE.Mesh(new THREE.SphereGeometry(0.06,12,12), new THREE.MeshStandardMaterial({color:col, emissive:col.clone().multiplyScalar(0.3)}));
-      mk.position.set(m(it.x), yy, m(it.y)); G.add(mk);
-      return;
+      mk.position.set(ox, by+yy, oz); G.add(mk); return;
     }
     var geo=new THREE.BoxGeometry(m(it.w||def.w||50), m(it.h||def.h||50), m(it.d||def.d||50));
     var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(it.color||def.color||"#90a4ae"), roughness:0.8});
     var tex=texFor(it.texId, (it.w||50)/(it.texSize||40), (it.h||50)/(it.texSize||40));
     if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); }
     var mesh=new THREE.Mesh(geo,mat);
-    mesh.position.set(m(it.x), m((it.h||def.h||50)/2), m(it.y));
+    mesh.position.set(ox, by+m((it.h||def.h||50)/2), oz);
     mesh.rotation.y=-(it.rot||0)*Math.PI/180; G.add(mesh);
   });
-
-  if(fit) fitCamera(b);
 }
 function polyBounds(pts){ var a=bounds2(pts); return {w:(a.maxx-a.minx),h:(a.maxy-a.miny)}; }
 function bounds2(pts){ var mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9; pts.forEach(function(p){mnx=Math.min(mnx,p.x);mny=Math.min(mny,p.y);mxx=Math.max(mxx,p.x);mxy=Math.max(mxy,p.y);}); return {minx:mnx,miny:mny,maxx:mxx,maxy:mxy}; }
@@ -779,7 +861,10 @@ function renderPrintPlan(g,sX,sY,W,H,sc){
   // размеры
   f.walls.forEach(function(w){ var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1)return; var mx=(w.x1+w.x2)/2,my=(w.y1+w.y2)/2; var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1); var off=(w.thickness/2+18)/sc; var nx=Math.sin(ang), ny=-Math.cos(ang); g.save(); g.translate(sX(mx+nx*off),sY(my+ny*off)); var a=ang; if(a>Math.PI/2||a<-Math.PI/2)a+=Math.PI; g.rotate(a); g.fillStyle="#1455c0"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(fmtLen(L),0,0); g.restore(); });
   // мебель/символы
-  f.items.forEach(function(it){ var def=CATALOG_INDEX[it.type]||{}; if(def.kind==="symbol"){ g.fillStyle=it.color||def.color||"#b26a00"; g.strokeStyle="#333"; g.lineWidth=1; g.beginPath(); g.arc(sX(it.x),sY(it.y),12,0,7); g.fill(); g.stroke(); g.fillStyle="#111"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(def.ico||"•",sX(it.x),sY(it.y)); return; } var w=(it.w||def.w||50),d=(it.d||def.d||50); g.save(); g.translate(sX(it.x),sY(it.y)); g.rotate((it.rot||0)*Math.PI/180); var pw=w*sc,pd=d*sc; g.fillStyle="#e9edf1"; g.strokeStyle="#5a6672"; g.lineWidth=1.2; g.fillRect(-pw/2,-pd/2,pw,pd); g.strokeRect(-pw/2,-pd/2,pw,pd); g.restore(); g.fillStyle="#333"; g.font="11px Arial"; g.textAlign="center"; g.textBaseline="middle"; if(Math.min(pw,pd)>24)g.fillText(def.name||it.type,sX(it.x),sY(it.y)); });
+  f.items.forEach(function(it){ var def=CATALOG_INDEX[it.type]||{};
+    if(def.o3d==="tree"||def.o3d==="conifer"||def.o3d==="bush"||def.o3d==="flowerbed"){ var R=Math.max(3,(it.w||def.w||100)/2*sc); g.globalAlpha=0.85; g.fillStyle=it.color||def.color||"#4c8a3a"; g.beginPath(); g.arc(sX(it.x),sY(it.y),R,0,7); g.fill(); g.globalAlpha=1; g.strokeStyle="#2b5a24"; g.lineWidth=1.3; g.stroke(); return; }
+    if(def.o3d==="lamp"){ g.fillStyle=it.color||def.color||"#e0a800"; g.strokeStyle="#333"; g.lineWidth=1; g.beginPath(); g.arc(sX(it.x),sY(it.y),7,0,7); g.fill(); g.stroke(); return; }
+    if(def.kind==="symbol"){ g.fillStyle=it.color||def.color||"#b26a00"; g.strokeStyle="#333"; g.lineWidth=1; g.beginPath(); g.arc(sX(it.x),sY(it.y),12,0,7); g.fill(); g.stroke(); g.fillStyle="#111"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(def.ico||"•",sX(it.x),sY(it.y)); return; } var w=(it.w||def.w||50),d=(it.d||def.d||50); g.save(); g.translate(sX(it.x),sY(it.y)); g.rotate((it.rot||0)*Math.PI/180); var pw=w*sc,pd=d*sc; g.fillStyle="#e9edf1"; g.strokeStyle="#5a6672"; g.lineWidth=1.2; g.fillRect(-pw/2,-pd/2,pw,pd); g.strokeRect(-pw/2,-pd/2,pw,pd); g.restore(); g.fillStyle="#333"; g.font="11px Arial"; g.textAlign="center"; g.textBaseline="middle"; if(Math.min(pw,pd)>24)g.fillText(def.name||it.type,sX(it.x),sY(it.y)); });
   // рамка + штамп
   g.strokeStyle="#333"; g.lineWidth=2; g.strokeRect(20,20,W-40,H-40);
   g.fillStyle="#111"; g.textAlign="left"; g.font="bold 18px Arial"; g.fillText(S.project.name||"План", 34, 46);
@@ -835,10 +920,19 @@ function renderCatalogItems(cat){
   });
 }
 function buildFloorUI(){
+  ensureSite();
   var sel=document.getElementById("floorSelect"); sel.innerHTML="";
   S.project.floors.forEach(function(f){ var o=document.createElement("option"); o.value=f.id; o.textContent=f.name; sel.appendChild(o); });
+  var os=document.createElement("option"); os.value=SITE_ID; os.textContent="🌳 Участок"; sel.appendChild(os);
   sel.value=S.floorId;
-  sel.onchange=function(){ S.floorId=sel.value; S.selection=null; centerView(); requestDraw(); refreshInspector(); if(!document.getElementById("canvas3d").hidden) rebuild3D(true); };
+  sel.onchange=function(){
+    S.floorId=sel.value; S.selection=null; centerView(); requestDraw(); refreshInspector();
+    if(S.floorId===SITE_ID){
+      var cc=document.getElementById("catalogCategory"); if(cc){ cc.value="Озеленение"; renderCatalogItems("Озеленение"); }
+      setStatus("Участок: обведи границу (Комната=зона), поставь забор (Стена) и деревья из каталога");
+    } else setStatus("Этаж: "+floor().name);
+    if(!document.getElementById("canvas3d").hidden) rebuild3D(true);
+  };
 }
 
 function setupUI(){

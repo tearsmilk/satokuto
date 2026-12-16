@@ -42,6 +42,23 @@ window.CATALOG = {
     {id:"mixer",   name:"Смеситель",    ico:"⊗", kind:"symbol", scat:"wt", color:"#29b6f6"},
     {id:"radiator",name:"Радиатор",     ico:"▤", kind:"furniture", w:80, d:10, h:50, color:"#eceff1"},
     {id:"boiler",  name:"Котёл/бойлер", ico:"⬢", kind:"furniture", w:45, d:35, h:80, color:"#cfd8dc"}
+  ],
+  "Озеленение": [
+    {id:"tree",    name:"Дерево",       ico:"🌳", kind:"furniture", o3d:"tree",     w:400, d:400, h:520, color:"#4c8a3a"},
+    {id:"tree_sm", name:"Саженец",      ico:"🌱", kind:"furniture", o3d:"tree",     w:180, d:180, h:260, color:"#5aa34a"},
+    {id:"conifer", name:"Ель",          ico:"🌲", kind:"furniture", o3d:"conifer",  w:300, d:300, h:560, color:"#2f6b3a"},
+    {id:"bush",    name:"Куст",         ico:"🪴", kind:"furniture", o3d:"bush",      w:110, d:110, h:90,  color:"#5f9e54"},
+    {id:"hedge",   name:"Клумба",       ico:"🌷", kind:"furniture", o3d:"flowerbed", w:130, d:130, h:35,  color:"#c65c8a"}
+  ],
+  "Благоустройство": [
+    {id:"gate",    name:"Ворота",       ico:"⛩", kind:"furniture", w:300, d:16,  h:180, color:"#7a6a55"},
+    {id:"bench",   name:"Скамейка",     ico:"🪑", kind:"furniture", w:150, d:50,  h:45,  color:"#8d6e63"},
+    {id:"lamp",    name:"Фонарь",       ico:"🏮", kind:"furniture", o3d:"lamp",  w:30, d:30,  h:300, color:"#ffd54f"},
+    {id:"bbq",     name:"Мангал",       ico:"🔥", kind:"furniture", w:80,  d:50,  h:90,  color:"#555555"},
+    {id:"gazebo",  name:"Беседка",      ico:"⛱", kind:"furniture", w:300, d:300, h:250, color:"#a1887f"},
+    {id:"pool",    name:"Бассейн",      ico:"🏊", kind:"furniture", w:400, d:220, h:50,  color:"#39a0d8"},
+    {id:"car",     name:"Машина",       ico:"🚗", kind:"furniture", w:185, d:440, h:150, color:"#607d8b"},
+    {id:"well",    name:"Колодец",      ico:"⬢", kind:"furniture", w:100, d:100, h:120, color:"#90a4ae"}
   ]
 };
 
