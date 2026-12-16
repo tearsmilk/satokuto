@@ -205,7 +205,8 @@ function render2D(targetCtx, theme, sx2, sy2){
     r.pts.forEach(function(p,i){ var px=X(p.x),py=Y(p.y); if(i===0)g.moveTo(px,py); else g.lineTo(px,py); });
     g.closePath();
     var pat=null;
-    if(r.floorTexId && S.project.textures[r.floorTexId] && S.project.textures[r.floorTexId]._img){
+    if(r.tile && r.tile.on){ pat=makeTilePattern(g, r.tile); }
+    else if(r.floorTexId && S.project.textures[r.floorTexId] && S.project.textures[r.floorTexId]._img){
       pat=makePattern(g, S.project.textures[r.floorTexId]._img, r.texSize||60);
     }
     g.fillStyle=pat||r.floorColor||th.room; g.fill();
@@ -376,6 +377,60 @@ function makePattern(g,img,sizeCm,isItem){
   var p=g.createPattern(c,"repeat"); _patCache[key]=p; return p;
 }
 
+/* ===== Плитка: генерация узора раскладки ===== */
+function resolveTile(tile){
+  var t={w:tile.w||30,h:tile.h||60,gap:(tile.gap!=null?tile.gap:0.3),gapColor:tile.gapColor||"#cfcfcf",color:tile.color||"#e8e4dc",pattern:tile.pattern||"straight",_img:null};
+  if(tile.texId && S.project.textures[tile.texId]) t._img=S.project.textures[tile.texId]._img||null;
+  return t;
+}
+function makeTileCanvas(tile, pxPerCm){
+  var w=tile.w, h=tile.h, g=tile.gap;
+  var cellW=w+g, cellH=h+g;
+  var offs = tile.pattern==="brick"? [0,0.5] : tile.pattern==="brick3"? [0,1/3,2/3] : [0];
+  var ux=cellW, uy=cellH*offs.length;
+  var W=Math.max(2,Math.round(ux*pxPerCm)), H=Math.max(2,Math.round(uy*pxPerCm));
+  var c=document.createElement("canvas"); c.width=W; c.height=H; var x=c.getContext("2d");
+  x.fillStyle=tile.gapColor; x.fillRect(0,0,W,H);
+  var tw=w*pxPerCm, th=h*pxPerCm, gp=g*pxPerCm;
+  for(var r=0;r<offs.length;r++){
+    var py=r*cellH*pxPerCm + gp/2;
+    var baseX=offs[r]*cellW*pxPerCm + gp/2;
+    for(var dx=-1;dx<=1;dx++){
+      var X=baseX+dx*ux*pxPerCm;
+      if(tile._img) x.drawImage(tile._img, X, py, tw, th);
+      else { x.fillStyle=tile.color; x.fillRect(X,py,tw,th); }
+    }
+  }
+  return {canvas:c, unitX:ux, unitY:uy};
+}
+var _tilePatCache={};
+function makeTilePattern(g, tileRaw){
+  var pxpc=Math.max(0.5, Math.min(6, S.view.scale));
+  var tile=resolveTile(tileRaw);
+  var key=JSON.stringify([tile.w,tile.h,tile.gap,tile.gapColor,tile.color,tile.pattern,tileRaw.texId,pxpc.toFixed(2),tile._img?1:0]);
+  if(_tilePatCache[key]) return _tilePatCache[key];
+  var tc=makeTileCanvas(tile, pxpc);
+  var pat=g.createPattern(tc.canvas,"repeat");
+  if(tile.pattern==="diagonal" && pat && pat.setTransform){ try{ pat.setTransform(new DOMMatrix().rotate(45)); }catch(e){} }
+  _tilePatCache[key]=pat; return pat;
+}
+function tileThreeTex(tileRaw, kind, L, H){
+  var tile=resolveTile(tileRaw);
+  var tc=makeTileCanvas(tile, 8);
+  var t=new THREE.CanvasTexture(tc.canvas); t.wrapS=t.wrapT=THREE.RepeatWrapping;
+  if(kind==="floor") t.repeat.set(100/tc.unitX, 100/tc.unitY);
+  else t.repeat.set(L/tc.unitX, H/tc.unitY);
+  if(tile.pattern==="diagonal"){ t.center.set(0.5,0.5); t.rotation=Math.PI/4; }
+  t.needsUpdate=true; return t;
+}
+function tileQty(obj,kind){
+  var t=obj.tile; if(!t) return "";
+  var area = kind==="room"? polyArea(obj.pts) : dist(obj.x1,obj.y1,obj.x2,obj.y2)*obj.height;
+  var ta=(t.w||30)*(t.h||60); if(ta<=0) return "";
+  var tiles=Math.ceil(area/ta); var ww=Math.ceil(tiles*1.1);
+  return "Площадь "+(area/10000).toFixed(2)+" м² · плиток ~"+tiles+" (с запасом 10% ≈ "+ww+" шт)";
+}
+
 /* ===================== Поиск объектов ===================== */
 function wallById(id){ return floor().walls.filter(function(w){return w.id===id;})[0]; }
 function roomById(id){ return floor().rooms.filter(function(r){return r.id===id;})[0]; }
@@ -424,7 +479,7 @@ c2.addEventListener("wheel", function(e){
   var f=Math.pow(1.0015, -e.deltaY);
   S.view.scale=Math.max(0.05, Math.min(5, S.view.scale*f));
   S.view.ox=mx - wx*S.view.scale; S.view.oy=my - wy*S.view.scale;
-  _patCache={}; requestDraw();
+  _patCache={}; _tilePatCache={}; requestDraw();
 },{passive:false});
 
 var panning=null;
@@ -561,6 +616,7 @@ function refreshInspector(){
       +numRow("Толщина (см)", w.thickness, "wallTh")
       +numRow("Высота (см)", w.height, "wallH")
       +texRow("Текстура стены","wallTex", w.texId, w.color)
+      +tileBlock(w,"wall")
       +delBtn();
   } else if(sel.type==="room"){ var r=roomById(sel.id);
     html+=title(floor().isSite?"Зона участка":"Комната")
@@ -573,6 +629,7 @@ function refreshInspector(){
         +zoneBtn("Газон","#6f9e54")+zoneBtn("Плитка","#9aa0a6")+zoneBtn("Вода","#3f93c7")
         +zoneBtn("Песок","#d9c08a")+zoneBtn("Терраса","#9c7a4e")+zoneBtn("Асфальт","#4a4f55")
       +'</div>'
+      +tileBlock(r,"room")
       +delBtn();
   } else if(sel.type==="item"){ var it=itemById(sel.id), def=CATALOG_INDEX[it.type]||{};
     html+=title(def.name||it.type);
@@ -598,6 +655,23 @@ function numRow(lbl,val,id,ro){ return '<div class="row"><label>'+lbl+'</label><
 function textRow(lbl,val,id){ return '<div class="row"><label>'+lbl+'</label></div><div class="row"><input type="text" class="full" data-k="'+id+'" value="'+(val||"").replace(/"/g,'&quot;')+'"></div>'; }
 function delBtn(){ return '<button class="danger wide" data-del="1" style="margin-top:8px">Удалить объект</button>'; }
 function zoneBtn(name,color){ return '<button data-zone="'+color+'" style="padding:4px 8px;font-size:12px"><span class="swatch" style="width:13px;height:13px;margin-right:4px;background:'+color+'"></span>'+name+'</button>'; }
+function opt(v,label,cur){ return '<option value="'+v+'"'+(cur===v?' selected':'')+'>'+label+'</option>'; }
+function tileBlock(obj, kind){
+  var t=obj.tile||{}; var on=!!t.on;
+  var html='<div class="row" style="margin-top:4px"><label><b>Плитка (раскладка)</b></label>'
+    +'<label class="chk" style="margin:0"><input type="checkbox" data-tilek="on"'+(on?' checked':'')+'> вкл</label></div>';
+  if(on){
+    html+='<div class="row"><label>Размер, см</label><span><input type="number" data-tilek="w" value="'+(t.w||30)+'" style="width:50px">×<input type="number" data-tilek="h" value="'+(t.h||60)+'" style="width:50px"></span></div>'
+      +'<div class="row"><label>Шов, см</label><input type="number" step="0.1" min="0" data-tilek="gap" value="'+(t.gap!=null?t.gap:0.3)+'"></div>'
+      +'<div class="row"><label>Раскладка</label><select data-tilek="pattern">'
+        +opt("straight","Прямая",t.pattern)+opt("brick","Вразбежку ½",t.pattern)+opt("brick3","Вразбежку ⅓",t.pattern)+opt("diagonal","Диагональ",t.pattern)
+      +'</select></div>'
+      +'<div class="row"><label>Плитка / шов</label><span><input type="color" data-tilek="color" value="'+(t.color||"#e8e4dc")+'"> <input type="color" data-tilek="gapColor" value="'+(t.gapColor||"#cfcfcf")+'"></span></div>'
+      +'<div class="row"><button class="full" data-tiletex="1">Текстура плитки = выбранная</button></div>'
+      +'<div class="row"><small style="color:var(--accent2)">'+tileQty(obj,kind)+'</small></div>';
+  }
+  return html;
+}
 function texRow(lbl,id,texId,color){
   var sw='<span class="swatch" style="background:'+(color||"#888")+'"></span>';
   var thumb = texId&&S.project.textures[texId] ? '<img src="'+S.project.textures[texId].data+'" style="width:22px;height:22px;border-radius:5px;object-fit:cover;vertical-align:middle">' : sw;
@@ -614,6 +688,8 @@ function bindInspector(){
   body.querySelectorAll("button[data-swing]").forEach(function(b){ b.addEventListener("click", function(){ var op=openingById(S.selection.id); op.swing=(op.swing||1)*-1; save(); requestDraw(); }); });
   var del=body.querySelector("button[data-del]"); if(del) del.addEventListener("click", function(){ deleteObject(S.selection); });
   body.querySelectorAll("button[data-zone]").forEach(function(b){ b.addEventListener("click", function(){ var r=roomById(S.selection.id); r.floorColor=b.getAttribute("data-zone"); r.floorTexId=null; _patCache={}; save(); requestDraw(); refreshInspector(); }); });
+  body.querySelectorAll("[data-tilek]").forEach(function(inp){ inp.addEventListener("change", function(){ applyTileField(inp.getAttribute("data-tilek"), inp.type==="checkbox"?inp.checked:inp.value); }); });
+  var tt=body.querySelector("button[data-tiletex]"); if(tt) tt.addEventListener("click", function(){ var o=tileObj(); if(!o)return; if(!o.tile)o.tile={on:true,w:30,h:60,gap:0.3,gapColor:"#cfcfcf",color:"#e8e4dc",texId:null,pattern:"straight"}; o.tile.texId=S.activeTexId; _tilePatCache={}; save(); requestDraw(); setStatus(S.activeTexId?"Текстура плитки задана":"Сначала выбери текстуру в списке"); });
   body.querySelectorAll("button[data-applytex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-applytex"), S.activeTexId); }); });
   body.querySelectorAll("button[data-cleartex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-cleartex"), null); }); });
   body.querySelectorAll("input[data-color]").forEach(function(inp){ inp.addEventListener("input", function(){ applyColor(inp.getAttribute("data-color"), inp.value); }); });
@@ -647,6 +723,20 @@ function applyTex(target,texId){
   else if(target==="itTex") itemById(sel.id).texId=texId;
   _patCache={}; save(); requestDraw(); refreshInspector();
   setStatus(texId?"Текстура применена":"Текстура убрана");
+}
+function tileObj(){ var sel=S.selection; if(!sel)return null; if(sel.type==="room")return roomById(sel.id); if(sel.type==="wall")return wallById(sel.id); return null; }
+function applyTileField(k,v){
+  var o=tileObj(); if(!o) return;
+  if(!o.tile) o.tile={on:false,w:30,h:60,gap:0.3,gapColor:"#cfcfcf",color:"#e8e4dc",texId:null,pattern:"straight"};
+  if(k==="on"){ o.tile.on=!!v; }
+  else if(k==="pattern"||k==="color"||k==="gapColor"){ o.tile[k]=v; }
+  else { o.tile[k]=parseFloat(v)||0; }
+  _tilePatCache={}; save(); requestDraw();
+  if(k==="on") refreshInspector(); else updateTileQty();
+}
+function updateTileQty(){
+  var o=tileObj(); if(!o||!o.tile) return;
+  var el=document.querySelector("#inspBody small"); if(el) el.textContent=tileQty(o, S.selection.type);
 }
 
 /* ===================== Текстуры ===================== */
@@ -730,8 +820,9 @@ function buildContext(G, ctx, baseYcm, isSite, m){
     var geo=new THREE.ShapeGeometry(shape);
     var size=r.texSize||60;
     var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(r.floorColor||"#8a929e"), roughness:0.92, side:THREE.DoubleSide});
-    var tex=texFor(r.floorTexId, 1,1);
-    if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); tex.repeat.set(100/size,100/size); }
+    if(r.tile && r.tile.on){ mat.map=tileThreeTex(r.tile,"floor"); mat.color=new THREE.Color(0xffffff); }
+    else { var tex=texFor(r.floorTexId, 1,1);
+      if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); tex.repeat.set(100/size,100/size); } }
     var mesh=new THREE.Mesh(geo,mat); mesh.rotation.x=Math.PI/2; mesh.position.y=by+(isSite?0.01:0.006); G.add(mesh);
   });
 
@@ -743,8 +834,9 @@ function buildContext(G, ctx, baseYcm, isSite, m){
       return {a:o.t*L - o.width/2, b:o.t*L + o.width/2, sill:o.sill, top:o.sill+o.height};
     }).sort(function(p,q){return p.a-q.a;});
     var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(w.color||(isSite?"#7a6a55":"#d7dce3")), roughness:0.95});
-    var tex=texFor(w.texId, L/60, w.height/60);
-    if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); }
+    if(w.tile && w.tile.on){ mat.map=tileThreeTex(w.tile,"wall", L, w.height); mat.color=new THREE.Color(0xffffff); }
+    else { var tex=texFor(w.texId, L/60, w.height/60);
+      if(tex){ mat.map=tex; mat.color=new THREE.Color(0xffffff); } }
     var pieces=[]; var cursor=0;
     ops.forEach(function(o){
       var oa=Math.max(0,o.a), ob=Math.min(L,o.b);
@@ -843,16 +935,16 @@ function renderPrintCanvas(targetW){
   var ox=pad - b.minx*sc, oy=pad - b.miny*sc;
   var sX=function(x){return x*sc+ox;}, sY=function(y){return y*sc+oy;};
   var savedScale=S.view.scale, savedOx=S.view.ox, savedOy=S.view.oy;
-  S.view.scale=sc; S.view.ox=ox; S.view.oy=oy; _patCache={};
+  S.view.scale=sc; S.view.ox=ox; S.view.oy=oy; _patCache={}; _tilePatCache={};
   // временно рисуем на print-canvas напрямую
   renderPrintPlan(g, sX, sY, W, H, sc);
-  S.view.scale=savedScale; S.view.ox=savedOx; S.view.oy=savedOy; _patCache={};
+  S.view.scale=savedScale; S.view.ox=savedOx; S.view.oy=savedOy; _patCache={}; _tilePatCache={};
   return cv;
 }
 function renderPrintPlan(g,sX,sY,W,H,sc){
   var th=THEME_PRINT, f=floor();
   // комнаты
-  f.rooms.forEach(function(r){ g.beginPath(); r.pts.forEach(function(p,i){ i?g.lineTo(sX(p.x),sY(p.y)):g.moveTo(sX(p.x),sY(p.y)); }); g.closePath(); g.fillStyle=r.floorColor&&r.floorColor!=="#3a4150"?lighten(r.floorColor):"#f7f9fb"; g.fill(); g.strokeStyle=th.roomLine; g.lineWidth=1; g.stroke();
+  f.rooms.forEach(function(r){ g.beginPath(); r.pts.forEach(function(p,i){ i?g.lineTo(sX(p.x),sY(p.y)):g.moveTo(sX(p.x),sY(p.y)); }); g.closePath(); g.fillStyle=(r.tile&&r.tile.on)?(makeTilePattern(g,r.tile)||"#f7f9fb"):(r.floorColor&&r.floorColor!=="#3a4150"?lighten(r.floorColor):"#f7f9fb"); g.fill(); g.strokeStyle=th.roomLine; g.lineWidth=1; g.stroke();
     var c=polyCentroid(r.pts); g.fillStyle="#111"; g.textAlign="center"; g.textBaseline="middle"; g.font="14px Arial"; g.fillText(r.name||"Комната", sX(c.x), sY(c.y)-9); g.fillStyle="#1455c0"; g.font="12px Arial"; g.fillText((polyArea(r.pts)/10000).toFixed(1)+" м²", sX(c.x), sY(c.y)+9); });
   // стены
   f.walls.forEach(function(w){ g.lineCap="round"; g.strokeStyle="#222"; g.lineWidth=Math.max(2,w.thickness*sc); g.beginPath(); g.moveTo(sX(w.x1),sY(w.y1)); g.lineTo(sX(w.x2),sY(w.y2)); g.stroke(); });
