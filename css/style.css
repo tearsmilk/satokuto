@@ -69,6 +69,17 @@ button.danger:hover{background:#4a2b25}
 /* Statusbar */
 #statusbar{display:flex;align-items:center;gap:10px;padding:5px 12px;background:var(--panel);border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 
+/* Окно развёртки плитки */
+#tilePrev{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+.tp-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;max-width:94vw;max-height:94vh;overflow:auto}
+.tp-head{font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.6}
+.tp-head b{font-size:15px}
+.tp-head .st{color:var(--accent2)}
+.tp-legend{display:inline-flex;gap:14px;margin-left:10px;font-size:12px;color:var(--muted)}
+.tp-legend i{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:middle;margin-right:4px}
+.tp-canvas{display:block;background:#20252c;border-radius:8px;max-width:100%}
+.tp-foot{margin-top:12px;text-align:right}
+
 @media (max-width:900px){
   #toolbar{width:150px}
   #inspector{width:210px}

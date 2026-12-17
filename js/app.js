@@ -423,12 +423,99 @@ function tileThreeTex(tileRaw, kind, L, H){
   if(tile.pattern==="diagonal"){ t.center.set(0.5,0.5); t.rotation=Math.PI/4; }
   t.needsUpdate=true; return t;
 }
+/* ===== Точный раскрой плитки ===== */
+function rotp(x,y,a){ var c=Math.cos(a),s=Math.sin(a); return {x:x*c-y*s, y:x*s+y*c}; }
+function tileSurfaceGeom(obj,kind){
+  var tile=obj.tile;
+  var w=tile.w||30, h=tile.h||60, gap=(tile.gap!=null?tile.gap:0.3);
+  var ang=(kind==="room" && tile.pattern==="diagonal")? -Math.PI/4 : 0;
+  var poly, holes=[], areaCm2;
+  if(kind==="room"){
+    poly=obj.pts.map(function(p){ return ang? rotp(p.x,p.y,ang) : {x:p.x,y:p.y}; });
+    areaCm2=polyArea(obj.pts);
+  } else {
+    var L=dist(obj.x1,obj.y1,obj.x2,obj.y2), H=obj.height;
+    poly=[{x:0,y:0},{x:L,y:0},{x:L,y:H},{x:0,y:H}];
+    var opArea=0;
+    floor().openings.filter(function(o){return o.wallId===obj.id;}).forEach(function(o){
+      var a=Math.max(0,o.t*L-o.width/2), b=Math.min(L,o.t*L+o.width/2);
+      var y0=Math.max(0,o.sill), y1=Math.min(H,o.sill+o.height);
+      if(b>a && y1>y0){ holes.push([{x:a,y:y0},{x:b,y:y0},{x:b,y:y1},{x:a,y:y1}]); opArea+=(b-a)*(y1-y0); }
+    });
+    areaCm2=L*H-opArea;
+  }
+  var mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9; poly.forEach(function(p){mnx=Math.min(mnx,p.x);mny=Math.min(mny,p.y);mxx=Math.max(mxx,p.x);mxy=Math.max(mxy,p.y);});
+  var offs=tile.pattern==="brick"?[0,0.5]:tile.pattern==="brick3"?[0,1/3,2/3]:[0];
+  function inside(gx,gy){ if(!pointInPoly(gx,gy,poly))return false; for(var i=0;i<holes.length;i++){ if(pointInPoly(gx,gy,holes[i]))return false; } return true; }
+  return {w:w,h:h,gap:gap,cellW:w+gap,cellH:h+gap,offs:offs,poly:poly,holes:holes,inside:inside,
+    bbox:{minx:mnx,miny:mny,maxx:mxx,maxy:mxy},areaCm2:areaCm2,color:tile.color||"#e8e4dc",gapColor:tile.gapColor||"#cfcfcf"};
+}
+function tileTakeoff(G){
+  var area=G.areaCm2, ta=G.w*G.h;
+  if(G.cellW<1||G.cellH<1||ta<=0) return {cells:[],whole:0,cut:0,reuse:0,areaM2:area/10000,tooBig:false};
+  var cellsEst=((G.bbox.maxx-G.bbox.minx)/G.cellW+2)*((G.bbox.maxy-G.bbox.miny)/G.cellH+2);
+  if(cellsEst>120000){ var est=Math.ceil(area/ta); return {cells:[],whole:est,cut:0,reuse:est,areaM2:area/10000,tooBig:true}; }
+  var N=cellsEst>40000?2:cellsEst>8000?3:6;
+  var cells=[],whole=0,cut=0,cutFrac=0;
+  var r0=Math.floor(G.bbox.miny/G.cellH)-1, r1=Math.ceil(G.bbox.maxy/G.cellH)+1;
+  for(var r=r0;r<=r1;r++){
+    var off=G.offs[((r%G.offs.length)+G.offs.length)%G.offs.length]*G.cellW;
+    var c0=Math.floor((G.bbox.minx-off)/G.cellW)-1, c1=Math.ceil((G.bbox.maxx-off)/G.cellW)+1;
+    for(var c=c0;c<=c1;c++){
+      var x0=c*G.cellW+off+G.gap/2, y0=r*G.cellH+G.gap/2, x1=x0+G.w, y1=y0+G.h;
+      var inc=0;
+      for(var i=0;i<N;i++) for(var j=0;j<N;j++){ if(G.inside(x0+(i+0.5)/N*G.w, y0+(j+0.5)/N*G.h)) inc++; }
+      if(inc===0) continue;
+      var frac=inc/(N*N);
+      var corners=G.inside(x0,y0)&&G.inside(x1,y0)&&G.inside(x1,y1)&&G.inside(x0,y1);
+      var st=(frac>=0.999&&corners)?"whole":"cut";
+      if(st==="whole") whole++; else { cut++; cutFrac+=frac; }
+      cells.push({x0:x0,y0:y0,state:st});
+    }
+  }
+  return {cells:cells,whole:whole,cut:cut,reuse:whole+Math.ceil(cutFrac),areaM2:area/10000,tooBig:false};
+}
 function tileQty(obj,kind){
-  var t=obj.tile; if(!t) return "";
-  var area = kind==="room"? polyArea(obj.pts) : dist(obj.x1,obj.y1,obj.x2,obj.y2)*obj.height;
-  var ta=(t.w||30)*(t.h||60); if(ta<=0) return "";
-  var tiles=Math.ceil(area/ta); var ww=Math.ceil(tiles*1.1);
-  return "Площадь "+(area/10000).toFixed(2)+" м² · плиток ~"+tiles+" (с запасом 10% ≈ "+ww+" шт)";
+  if(!obj.tile) return "";
+  var G=tileSurfaceGeom(obj,kind), t=tileTakeoff(G);
+  if(t.tooBig) return "Площадь "+t.areaM2.toFixed(2)+" м² · ~"+t.whole+" шт (слишком мелкая плитка для точного раскроя)";
+  return "Площадь "+t.areaM2.toFixed(2)+" м² · целых "+t.whole+" · резаных "+t.cut+" · итого "+(t.whole+t.cut)+" шт";
+}
+function openTilePreview(){
+  var sel=S.selection; if(!sel||(sel.type!=="room"&&sel.type!=="wall"))return;
+  var obj=sel.type==="room"?roomById(sel.id):wallById(sel.id);
+  if(!obj||!obj.tile||!obj.tile.on){ setStatus("Включи плитку, чтобы увидеть развёртку"); return; }
+  var G=tileSurfaceGeom(obj,sel.type), T=tileTakeoff(G);
+  var ov=document.getElementById("tilePrev");
+  if(!ov){ ov=document.createElement("div"); ov.id="tilePrev";
+    ov.innerHTML='<div class="tp-box"><div class="tp-head"></div><canvas class="tp-canvas"></canvas><div class="tp-foot"><button class="tp-close">Закрыть</button></div></div>';
+    document.body.appendChild(ov);
+    ov.addEventListener("click",function(e){ if(e.target===ov||e.target.className==="tp-close") ov.style.display="none"; });
+  }
+  ov.style.display="flex";
+  var legend='<span class="tp-legend"><span><i style="background:'+G.color+'"></i>целая</span><span><i style="background:#e8894a"></i>подрез</span></span>';
+  ov.querySelector(".tp-head").innerHTML='<b>Развёртка плитки — '+(sel.type==="room"?(obj.name||"пол"):"стена")+'</b>'+legend
+    +'<br><span class="st">Площадь '+T.areaM2.toFixed(2)+' м² · целых '+T.whole+' · резаных '+T.cut+' · итого к покупке '+(T.whole+T.cut)+' шт · мин. с повторным раскроем ≈ '+T.reuse+' шт</span>';
+  drawTilePreview(ov.querySelector(".tp-canvas"),G,T);
+}
+function drawTilePreview(cv,G,T){
+  var maxW=Math.min(900, window.innerWidth-80), maxH=Math.min(560, window.innerHeight-200);
+  var bw=(G.bbox.maxx-G.bbox.minx)||100, bh=(G.bbox.maxy-G.bbox.miny)||100, pad=26;
+  var sc=Math.min((maxW-2*pad)/bw,(maxH-2*pad)/bh);
+  var W=Math.round(bw*sc+2*pad), H=Math.round(bh*sc+2*pad);
+  cv.width=W; cv.height=H; var g=cv.getContext("2d");
+  var ox=pad-G.bbox.minx*sc, oy=pad-G.bbox.miny*sc;
+  function X(x){return x*sc+ox;} function Y(y){return y*sc+oy;}
+  g.fillStyle="#20252c"; g.fillRect(0,0,W,H);
+  g.save();
+  g.beginPath(); G.poly.forEach(function(p,i){ i?g.lineTo(X(p.x),Y(p.y)):g.moveTo(X(p.x),Y(p.y)); }); g.closePath();
+  G.holes.forEach(function(h){ h.forEach(function(p,i){ i?g.lineTo(X(p.x),Y(p.y)):g.moveTo(X(p.x),Y(p.y)); }); g.closePath(); });
+  g.clip("evenodd");
+  g.fillStyle=G.gapColor; g.fillRect(X(G.bbox.minx)-10,Y(G.bbox.miny)-10,bw*sc+20,bh*sc+20);
+  T.cells.forEach(function(cell){ g.fillStyle=cell.state==="whole"?G.color:"#e8894a"; g.fillRect(X(cell.x0),Y(cell.y0),G.w*sc,G.h*sc); });
+  g.restore();
+  g.strokeStyle="#cfd6df"; g.lineWidth=2; g.beginPath(); G.poly.forEach(function(p,i){ i?g.lineTo(X(p.x),Y(p.y)):g.moveTo(X(p.x),Y(p.y)); }); g.closePath(); g.stroke();
+  g.strokeStyle="#9fb3c8"; g.lineWidth=1.5; G.holes.forEach(function(h){ g.beginPath(); h.forEach(function(p,i){ i?g.lineTo(X(p.x),Y(p.y)):g.moveTo(X(p.x),Y(p.y)); }); g.closePath(); g.stroke(); });
 }
 
 /* ===================== Поиск объектов ===================== */
@@ -668,7 +755,8 @@ function tileBlock(obj, kind){
       +'</select></div>'
       +'<div class="row"><label>Плитка / шов</label><span><input type="color" data-tilek="color" value="'+(t.color||"#e8e4dc")+'"> <input type="color" data-tilek="gapColor" value="'+(t.gapColor||"#cfcfcf")+'"></span></div>'
       +'<div class="row"><button class="full" data-tiletex="1">Текстура плитки = выбранная</button></div>'
-      +'<div class="row"><small style="color:var(--accent2)">'+tileQty(obj,kind)+'</small></div>';
+      +'<div class="row"><small style="color:var(--accent2)">'+tileQty(obj,kind)+'</small></div>'
+      +'<div class="row"><button class="full" data-tilepreview="1">📐 Развёртка / подрезка</button></div>';
   }
   return html;
 }
@@ -690,6 +778,7 @@ function bindInspector(){
   body.querySelectorAll("button[data-zone]").forEach(function(b){ b.addEventListener("click", function(){ var r=roomById(S.selection.id); r.floorColor=b.getAttribute("data-zone"); r.floorTexId=null; _patCache={}; save(); requestDraw(); refreshInspector(); }); });
   body.querySelectorAll("[data-tilek]").forEach(function(inp){ inp.addEventListener("change", function(){ applyTileField(inp.getAttribute("data-tilek"), inp.type==="checkbox"?inp.checked:inp.value); }); });
   var tt=body.querySelector("button[data-tiletex]"); if(tt) tt.addEventListener("click", function(){ var o=tileObj(); if(!o)return; if(!o.tile)o.tile={on:true,w:30,h:60,gap:0.3,gapColor:"#cfcfcf",color:"#e8e4dc",texId:null,pattern:"straight"}; o.tile.texId=S.activeTexId; _tilePatCache={}; save(); requestDraw(); setStatus(S.activeTexId?"Текстура плитки задана":"Сначала выбери текстуру в списке"); });
+  var tp=body.querySelector("button[data-tilepreview]"); if(tp) tp.addEventListener("click", openTilePreview);
   body.querySelectorAll("button[data-applytex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-applytex"), S.activeTexId); }); });
   body.querySelectorAll("button[data-cleartex]").forEach(function(b){ b.addEventListener("click", function(){ applyTex(b.getAttribute("data-cleartex"), null); }); });
   body.querySelectorAll("input[data-color]").forEach(function(inp){ inp.addEventListener("input", function(){ applyColor(inp.getAttribute("data-color"), inp.value); }); });
