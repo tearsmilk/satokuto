@@ -25,21 +25,33 @@ var S = {
 
 function uid(){ return Math.random().toString(36).slice(2,9); }
 
+/* Инженерные сети: цвет, пунктир, высота в 3D (см), единица, порядок */
+var NETS={
+  power:{name:"Розетки (сил.)", color:"#ff9800", dash:[],    h:30,  kind:"кабель"},
+  light:{name:"Освещение",      color:"#ffd54f", dash:[9,6], h:255, kind:"кабель"},
+  cold: {name:"Вода ХВС",       color:"#2196f3", dash:[],    h:15,  kind:"труба"},
+  hot:  {name:"Вода ГВС",       color:"#e5392f", dash:[],    h:22,  kind:"труба"},
+  drain:{name:"Канализация",    color:"#8d6e63", dash:[3,4], h:8,   kind:"труба", wide:true}
+};
+var NET_ORDER=["power","light","cold","hot","drain"];
+function routesOf(ctx){ if(!ctx.routes) ctx.routes=[]; return ctx.routes; }
+function routeLen(rt){ var L=0; for(var i=0;i<rt.pts.length-1;i++) L+=dist(rt.pts[i].x,rt.pts[i].y,rt.pts[i+1].x,rt.pts[i+1].y); return L; }
+
 /* ===================== Модель проекта ===================== */
 function emptyFloor(name){
-  return {id:uid(), name:name||"Этаж 1", walls:[], rooms:[], openings:[], items:[]};
+  return {id:uid(), name:name||"Этаж 1", walls:[], rooms:[], openings:[], items:[], routes:[]};
 }
 function newProject(withSample){
   var p = {name:"Мой дом", units:"см", textures:{}, floors:[emptyFloor("Этаж 1")]};
   S.project = p; S.floorId = p.floors[0].id;
   ensureSite();
-  if(withSample){ addSampleRoom(); addSampleSite(); }
+  if(withSample){ addSampleRoom(); addSampleEngineering(); addSampleSite(); }
   S.selection=null; S.draft=null; S.measure=null;
   centerView();
 }
 var SITE_ID="__site__";
 function ensureSite(){
-  if(!S.project.site) S.project.site={id:SITE_ID, name:"Участок", isSite:true, walls:[], rooms:[], openings:[], items:[]};
+  if(!S.project.site) S.project.site={id:SITE_ID, name:"Участок", isSite:true, walls:[], rooms:[], openings:[], items:[], routes:[]};
 }
 function floor(){ // активный контекст редактирования: участок или этаж дома
   if(S.floorId===SITE_ID){ ensureSite(); return S.project.site; }
@@ -59,6 +71,16 @@ function addSampleRoom(){
   f.openings.push({id:uid(), wallId:f.walls[0].id, t:0.5, width:90, height:200, sill:0, type:"door", swing:1});
   // окно во второй
   f.openings.push({id:uid(), wallId:f.walls[1].id, t:0.5, width:140, height:120, sill:90, type:"window"});
+}
+function addSampleEngineering(){
+  var f=S.project.floors[0];
+  function put(id,x,y){ var d=CATALOG_INDEX[id]; var it={id:uid(),type:id,x:x,y:y,rot:0,color:d.color}; if(d.kind==="furniture"){it.w=d.w;it.d=d.d;it.h=d.h;it.texId=null;it.texSize=40;} f.items.push(it); return it; }
+  put("panel",40,45); put("outlet",150,12); put("outlet",488,150); put("switch",60,120); put("lightC",250,200);
+  f.routes=[
+    {id:uid(), net:"power", label:"Розетки", pts:[{x:40,y:45},{x:150,y:45},{x:150,y:12}]},
+    {id:uid(), net:"power", label:"Розетки", pts:[{x:40,y:45},{x:488,y:45},{x:488,y:150}]},
+    {id:uid(), net:"light", label:"Свет", pts:[{x:60,y:120},{x:60,y:200},{x:250,y:200}]}
+  ];
 }
 function addSampleSite(){
   ensureSite(); var s=S.project.site;
@@ -155,6 +177,8 @@ function snap(p){
       var d=dist(p.x,p.y,e[0],e[1]); if(d<best){best=d; bp={x:e[0],y:e[1]};}
     });
   });
+  // привязка к точкам устройств (щиток, розетки, символы) — удобно для трасс
+  f.items.forEach(function(it){ var def=CATALOG_INDEX[it.type]||{}; if(def.kind==="symbol"){ var d=dist(p.x,p.y,it.x,it.y); if(d<best){best=d; bp={x:it.x,y:it.y};} } });
   if(bp) return bp;
   if(S.grid.snap){ var g=S.grid.step; out.x=Math.round(p.x/g)*g; out.y=Math.round(p.y/g)*g; }
   return out;
@@ -229,6 +253,9 @@ function render2D(targetCtx, theme, sx2, sy2){
   // размеры стен
   f.walls.forEach(function(wll){ drawWallDim(g, th, wll, X, Y); });
 
+  // инженерные трассы (кабели/трубы)
+  routesOf(f).forEach(function(rt){ drawRoute(g, th, rt, X, Y, !!(S.selection&&S.selection.type==="route"&&S.selection.id===rt.id)); });
+
   // мебель и символы
   f.items.forEach(function(it){ drawItem(g, th, it, X, Y); });
 
@@ -299,6 +326,16 @@ function drawOpening(g, th, op, X, Y){
     g.beginPath(); g.arc(X(hx),Y(hy), op.width*S.view.scale, ang, ang+sw*Math.PI/2, sw<0); g.stroke();
   }
 }
+function drawRoute(g, th, rt, X, Y, sel){
+  var net=NETS[rt.net]||NETS.power; if(!rt.pts||rt.pts.length<1) return;
+  g.strokeStyle=net.color; g.lineWidth=(net.wide?4:2.5)*(sel?1.4:1); g.lineCap="round"; g.lineJoin="round";
+  g.setLineDash((net.dash||[]).map(function(d){return d*(sel?1:1);}));
+  g.beginPath(); rt.pts.forEach(function(p,i){ i?g.lineTo(X(p.x),Y(p.y)):g.moveTo(X(p.x),Y(p.y)); }); g.stroke();
+  g.setLineDash([]);
+  // узлы трассы
+  rt.pts.forEach(function(p,i){ g.fillStyle=net.color; g.strokeStyle="rgba(0,0,0,.35)"; g.lineWidth=1; g.beginPath(); g.arc(X(p.x),Y(p.y),sel?4.5:3,0,7); g.fill(); g.stroke(); });
+  if(sel){ var L=routeLen(rt); if(rt.pts.length>=2){ var a=rt.pts[Math.floor((rt.pts.length-1)/2)], b=rt.pts[Math.floor((rt.pts.length-1)/2)+1]||a; label(g,th,net.color,fmtLen(L),(X(a.x)+X(b.x))/2,(Y(a.y)+Y(b.y))/2); } }
+}
 function drawItem(g, th, it, X, Y){
   var def=CATALOG_INDEX[it.type]||{};
   if(def.o3d==="tree"||def.o3d==="conifer"||def.o3d==="bush"||def.o3d==="flowerbed"){
@@ -337,7 +374,8 @@ function drawItem(g, th, it, X, Y){
   if(Math.min(pw,pd)>26) g.fillText(def.name||it.type, X(it.x), Y(it.y));
 }
 function drawDraft(g, th, X, Y){
-  var d=S.draft; g.strokeStyle=th.sel; g.lineWidth=2; g.setLineDash([5,4]);
+  var d=S.draft; var dc=(d.type==="route" && NETS[d.net])?NETS[d.net].color:th.sel;
+  g.strokeStyle=dc; g.lineWidth=2; g.setLineDash([5,4]);
   g.beginPath();
   d.pts.forEach(function(p,i){ if(i===0)g.moveTo(X(p.x),Y(p.y)); else g.lineTo(X(p.x),Y(p.y)); });
   var cur=snap({x:S.mouse.wx,y:S.mouse.wy});
@@ -523,6 +561,7 @@ function wallById(id){ return floor().walls.filter(function(w){return w.id===id;
 function roomById(id){ return floor().rooms.filter(function(r){return r.id===id;})[0]; }
 function itemById(id){ return floor().items.filter(function(i){return i.id===id;})[0]; }
 function openingById(id){ return floor().openings.filter(function(o){return o.id===id;})[0]; }
+function routeById(id){ return routesOf(floor()).filter(function(r){return r.id===id;})[0]; }
 
 function hitTest(wx,wy){
   var f=floor(), tolP=8/S.view.scale;
@@ -534,6 +573,9 @@ function hitTest(wx,wy){
   // проёмы
   for(var o=f.openings.length-1;o>=0;o--){ var op=f.openings[o], wl=wallById(op.wallId); if(!wl)continue;
     var cx=wl.x1+(wl.x2-wl.x1)*op.t, cy=wl.y1+(wl.y2-wl.y1)*op.t; if(dist(wx,wy,cx,cy)<Math.max(op.width/2, 12/S.view.scale)) return {type:"opening",id:op.id}; }
+  // трассы сетей
+  var rr=routesOf(f);
+  for(var q=rr.length-1;q>=0;q--){ var rt=rr[q]; for(var s=0;s<rt.pts.length-1;s++){ var si2=segInfo(wx,wy,rt.pts[s].x,rt.pts[s].y,rt.pts[s+1].x,rt.pts[s+1].y); if(si2.dist<=tolP+2/S.view.scale) return {type:"route",id:rt.id}; } }
   // стены
   for(var k=f.walls.length-1;k>=0;k--){ var w2=f.walls[k]; var si=segInfo(wx,wy,w2.x1,w2.y1,w2.x2,w2.y2);
     if(si.dist <= w2.thickness/2 + tolP) return {type:"wall",id:w2.id, seg:si}; }
@@ -546,6 +588,11 @@ function findEndpoint(wx,wy){
   f.walls.forEach(function(w){
     [["1",w.x1,w.y1],["2",w.x2,w.y2]].forEach(function(e){ var d=dist(wx,wy,e[1],e[2]); if(d<best){best=d; hit={wall:w,which:e[0],x:e[1],y:e[2]};} });
   });
+  return hit;
+}
+function findRouteVertex(wx,wy){
+  var tol=11/S.view.scale, best=tol, hit=null;
+  routesOf(floor()).forEach(function(rt){ rt.pts.forEach(function(p,idx){ var d=dist(wx,wy,p.x,p.y); if(d<best){best=d; hit={route:rt, idx:idx};} }); });
   return hit;
 }
 
@@ -588,6 +635,11 @@ function onDown(e){
     }
     requestDraw(); return;
   }
+  if(S.tool==="route"){
+    if(!S.draft) S.draft={type:"route", net:S.routeNet, pts:[sp]};
+    else S.draft.pts.push(sp);
+    requestDraw(); return;
+  }
   if(S.tool==="measure"){
     if(!S.measure || S.measure.b){ S.measure={a:sp, b:null}; } else { S.measure.b=sp; }
     requestDraw(); return;
@@ -606,10 +658,12 @@ function onDown(e){
   }
   // SELECT
   var ep=findEndpoint(p.wx,p.wy);
-  if(ep){ // тянем узел (и все совпадающие)
+  if(ep){ // тянем узел стены (и все совпадающие)
     S.drag={kind:"node", x0:p.wx,y0:p.wy, node:ep, group:collectNodes(ep.x,ep.y)};
     select({type:"wall", id:ep.wall.id}); return;
   }
+  var rvx=findRouteVertex(p.wx,p.wy);
+  if(rvx){ S.drag={kind:"routenode", route:rvx.route, idx:rvx.idx}; select({type:"route", id:rvx.route.id}); return; }
   var hh=hitTest(p.wx,p.wy);
   if(hh){ select(hh);
     S.drag={kind:"move", type:hh.type, id:hh.id, x0:p.wx, y0:p.wy, orig:snapshot(hh)};
@@ -639,11 +693,15 @@ function doDrag(p){
     d.group.forEach(function(n){ if(n.which==="1"){n.w.x1=sp.x;n.w.y1=sp.y;} else {n.w.x2=sp.x;n.w.y2=sp.y;} });
     return;
   }
+  if(d.kind==="routenode"){
+    var sp2=snap({x:p.wx,y:p.wy}); d.route.pts[d.idx].x=sp2.x; d.route.pts[d.idx].y=sp2.y; return;
+  }
   if(d.kind==="move"){
     var dx=p.wx-d.x0, dy=p.wy-d.y0;
     if(d.type==="item"){ var it=itemById(d.id); var np=snap({x:d.orig.x+dx,y:d.orig.y+dy}); it.x=np.x; it.y=np.y; }
     else if(d.type==="wall"){ var w=wallById(d.id); w.x1=d.orig.x1+dx; w.y1=d.orig.y1+dy; w.x2=d.orig.x2+dx; w.y2=d.orig.y2+dy; }
     else if(d.type==="room"){ var r=roomById(d.id); r.pts.forEach(function(pt,i){ pt.x=d.orig.pts[i].x+dx; pt.y=d.orig.pts[i].y+dy; }); }
+    else if(d.type==="route"){ var rt=routeById(d.id); rt.pts.forEach(function(pt,i){ pt.x=d.orig.pts[i].x+dx; pt.y=d.orig.pts[i].y+dy; }); }
     else if(d.type==="opening"){ var op=openingById(d.id), wl=wallById(op.wallId); var si=segInfo(p.wx,p.wy,wl.x1,wl.y1,wl.x2,wl.y2); op.t=si.t; }
   }
 }
@@ -651,6 +709,7 @@ function snapshot(hit){
   if(hit.type==="item"){ var it=itemById(hit.id); return {x:it.x,y:it.y}; }
   if(hit.type==="wall"){ var w=wallById(hit.id); return {x1:w.x1,y1:w.y1,x2:w.x2,y2:w.y2}; }
   if(hit.type==="room"){ var r=roomById(hit.id); return {pts:r.pts.map(function(p){return {x:p.x,y:p.y};})}; }
+  if(hit.type==="route"){ var rt=routeById(hit.id); return {pts:rt.pts.map(function(p){return {x:p.x,y:p.y};})}; }
   return {};
 }
 function finishDraft(closed){
@@ -663,6 +722,8 @@ function finishDraft(closed){
       floor().walls.push({id:uid(),x1:a.x,y1:a.y,x2:b.x,y2:b.y,thickness:th,height:ht,texId:null,color:col}); }
   } else if(d.type==="room"){
     if(d.pts.length>=3) floor().rooms.push({id:uid(), name:isSite?"Зона":"Комната", pts:d.pts.map(function(p){return {x:p.x,y:p.y};}), floorTexId:null, floorColor:isSite?"#6f9e54":"#3a4150", texSize:isSite?100:60, texMode:"tile"});
+  } else if(d.type==="route"){
+    if(d.pts.length>=2){ var rt={id:uid(), net:d.net||"power", label:(NETS[d.net]||NETS.power).name, pts:d.pts.map(function(p){return {x:p.x,y:p.y};})}; routesOf(floor()).push(rt); select({type:"route",id:rt.id}); }
   }
   S.draft=null; save(); requestDraw(); refreshInspector();
 }
@@ -686,6 +747,7 @@ function deleteObject(sel){
   else if(sel.type==="room"){ f.rooms=f.rooms.filter(function(r){return r.id!==sel.id;}); }
   else if(sel.type==="item"){ f.items=f.items.filter(function(i){return i.id!==sel.id;}); }
   else if(sel.type==="opening"){ f.openings=f.openings.filter(function(o){return o.id!==sel.id;}); }
+  else if(sel.type==="route"){ f.routes=routesOf(f).filter(function(r){return r.id!==sel.id;}); }
   if(S.selection && S.selection.id===sel.id) S.selection=null;
   save(); requestDraw(); refreshInspector();
 }
@@ -733,6 +795,14 @@ function refreshInspector(){
       +numRow("Низ от пола (см)", op.sill, "opSill");
     if(op.type==="door") html+='<div class="row"><label>Сторона</label><button data-swing="1">сменить</button></div>';
     html+=delBtn();
+  } else if(sel.type==="route"){ var rt=routeById(sel.id); if(!rt){select(null);return;} var net=NETS[rt.net]||NETS.power;
+    html+=title("Трасса — "+net.kind)
+      +'<div class="row"><label>Сеть</label><select data-k="routeNet">'+NET_ORDER.map(function(k){return opt(k,NETS[k].name,rt.net);}).join("")+'</select></div>'
+      +textRow("Подпись", rt.label||"", "routeLabel")
+      +'<div class="row"><label>Длина</label><b style="color:'+net.color+'">'+fmtLen(routeLen(rt))+'</b></div>'
+      +'<div class="row"><label>Точек</label><b>'+rt.pts.length+'</b></div>'
+      +'<p class="muted" style="margin:4px 0">Тяни точки трассы, чтобы менять путь. Новая трасса: инструмент «Трасса», сеть — в панели слева.</p>'
+      +delBtn();
   }
   body.innerHTML=html;
   bindInspector();
@@ -796,6 +866,8 @@ function applyField(k,v){
   else if(k==="opW"){ openingById(sel.id).width=num; }
   else if(k==="opH"){ openingById(sel.id).height=num; }
   else if(k==="opSill"){ openingById(sel.id).sill=num; }
+  else if(k==="routeNet"){ routeById(sel.id).net=v; refreshInspector(); }
+  else if(k==="routeLabel"){ routeById(sel.id).label=v; }
   save(); requestDraw();
 }
 function applyColor(target,color){
@@ -986,6 +1058,18 @@ function buildContext(G, ctx, baseYcm, isSite, m){
     mesh.position.set(ox, by+m((it.h||def.h||50)/2), oz);
     mesh.rotation.y=-(it.rot||0)*Math.PI/180; G.add(mesh);
   });
+
+  // инженерные трассы — линии на высоте по типу сети
+  routesOf(ctx).forEach(function(rt){
+    if(!rt.pts||rt.pts.length<2) return;
+    var net=NETS[rt.net]||NETS.power;
+    var pts3=rt.pts.map(function(p){ return new THREE.Vector3(m(p.x), by+m(net.h), m(p.y)); });
+    var geo=new THREE.BufferGeometry().setFromPoints(pts3);
+    var line=new THREE.Line(geo, new THREE.LineBasicMaterial({color:new THREE.Color(net.color)}));
+    G.add(line);
+    // узлы трассы — маленькие шарики
+    rt.pts.forEach(function(p){ var s=new THREE.Mesh(new THREE.SphereGeometry(0.04,8,6), new THREE.MeshStandardMaterial({color:new THREE.Color(net.color)})); s.position.set(m(p.x), by+m(net.h), m(p.y)); G.add(s); });
+  });
 }
 function polyBounds(pts){ var a=bounds2(pts); return {w:(a.maxx-a.minx),h:(a.maxy-a.miny)}; }
 function bounds2(pts){ var mnx=1e9,mny=1e9,mxx=-1e9,mxy=-1e9; pts.forEach(function(p){mnx=Math.min(mnx,p.x);mny=Math.min(mny,p.y);mxx=Math.max(mxx,p.x);mxy=Math.max(mxy,p.y);}); return {minx:mnx,miny:mny,maxx:mxx,maxy:mxy}; }
@@ -1041,6 +1125,8 @@ function renderPrintPlan(g,sX,sY,W,H,sc){
   f.openings.forEach(function(op){ var w=wallById(op.wallId); if(!w)return; var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1); var cx=w.x1+(w.x2-w.x1)*op.t, cy=w.y1+(w.y2-w.y1)*op.t; var hx=Math.cos(ang)*op.width/2, hy=Math.sin(ang)*op.width/2; g.strokeStyle="#fff"; g.lineCap="butt"; g.lineWidth=Math.max(2,(w.thickness+2)*sc); g.beginPath(); g.moveTo(sX(cx-hx),sY(cy-hy)); g.lineTo(sX(cx+hx),sY(cy+hy)); g.stroke(); g.strokeStyle="#1455c0"; g.lineWidth=1.5; g.beginPath(); g.moveTo(sX(cx-hx),sY(cy-hy)); g.lineTo(sX(cx+hx),sY(cy+hy)); g.stroke(); });
   // размеры
   f.walls.forEach(function(w){ var L=dist(w.x1,w.y1,w.x2,w.y2); if(L<1)return; var mx=(w.x1+w.x2)/2,my=(w.y1+w.y2)/2; var ang=Math.atan2(w.y2-w.y1,w.x2-w.x1); var off=(w.thickness/2+18)/sc; var nx=Math.sin(ang), ny=-Math.cos(ang); g.save(); g.translate(sX(mx+nx*off),sY(my+ny*off)); var a=ang; if(a>Math.PI/2||a<-Math.PI/2)a+=Math.PI; g.rotate(a); g.fillStyle="#1455c0"; g.font="12px Arial"; g.textAlign="center"; g.textBaseline="middle"; g.fillText(fmtLen(L),0,0); g.restore(); });
+  // инженерные трассы
+  routesOf(f).forEach(function(rt){ var net=NETS[rt.net]||NETS.power; if(!rt.pts||rt.pts.length<2)return; g.strokeStyle=net.color; g.lineWidth=net.wide?3:2; g.lineCap="round"; g.lineJoin="round"; g.setLineDash((net.dash||[]).map(function(d){return d;})); g.beginPath(); rt.pts.forEach(function(p,i){ i?g.lineTo(sX(p.x),sY(p.y)):g.moveTo(sX(p.x),sY(p.y)); }); g.stroke(); g.setLineDash([]); });
   // мебель/символы
   f.items.forEach(function(it){ var def=CATALOG_INDEX[it.type]||{};
     if(def.o3d==="tree"||def.o3d==="conifer"||def.o3d==="bush"||def.o3d==="flowerbed"){ var R=Math.max(3,(it.w||def.w||100)/2*sc); g.globalAlpha=0.85; g.fillStyle=it.color||def.color||"#4c8a3a"; g.beginPath(); g.arc(sX(it.x),sY(it.y),R,0,7); g.fill(); g.globalAlpha=1; g.strokeStyle="#2b5a24"; g.lineWidth=1.3; g.stroke(); return; }
@@ -1082,9 +1168,38 @@ function setTool(t){
     room:"Обведи комнату кликами · клик по старту — замкнуть пол",
     door:"Клик по стене — поставить дверь", window:"Клик по стене — поставить окно",
     measure:"Два клика — измерить расстояние", erase:"Клик по объекту — удалить",
+    route:"Трасса: клики — путь кабеля/трубы · ПКМ/Enter — завершить · сеть выбери слева",
     place:"Клик на плане — поставить элемент каталога"};
   document.getElementById("hint2d").textContent=hints[t]||"";
   requestDraw();
+}
+function buildNetUI(){
+  var sel=document.getElementById("netSelect"); if(!sel)return; sel.innerHTML="";
+  NET_ORDER.forEach(function(k){ var o=document.createElement("option"); o.value=k; o.textContent=NETS[k].name; sel.appendChild(o); });
+  if(!S.routeNet) S.routeNet="power"; sel.value=S.routeNet;
+  sel.onchange=function(){ S.routeNet=sel.value; setTool("route"); setStatus("Трасса: "+NETS[S.routeNet].name+" — рисуй путь кликами"); };
+}
+function ensureOverlay(id){
+  var ov=document.getElementById(id);
+  if(!ov){ ov=document.createElement("div"); ov.id=id; ov.className="tp-overlay"; ov.innerHTML='<div class="tp-box"></div>'; document.body.appendChild(ov);
+    ov.addEventListener("click",function(e){ if(e.target===ov||(e.target.className&&e.target.className.indexOf("tp-close")>=0)) ov.style.display="none"; }); }
+  return ov;
+}
+function openSpec(){
+  var f=floor();
+  var byNet={}; NET_ORDER.forEach(function(k){byNet[k]={len:0,n:0};});
+  routesOf(f).forEach(function(rt){ var k=NETS[rt.net]?rt.net:"power"; byNet[k].len+=routeLen(rt); byNet[k].n++; });
+  var dev={}; f.items.forEach(function(it){ var d=CATALOG_INDEX[it.type]||{}; if(d.kind==="symbol"||it.type==="radiator"||it.type==="boiler"){ var nm=d.name||it.type; dev[nm]=(dev[nm]||0)+1; } });
+  var rows=NET_ORDER.filter(function(k){return byNet[k].n>0;}).map(function(k){ var n=NETS[k]; return '<tr><td><i style="background:'+n.color+'"></i>'+n.name+'</td><td>'+byNet[k].n+'</td><td>'+(byNet[k].len/100).toFixed(1)+' м</td></tr>'; }).join("");
+  if(!rows) rows='<tr><td colspan="3" class="muted">Трасс пока нет — нарисуй инструментом «Трасса».</td></tr>';
+  var devKeys=Object.keys(dev);
+  var devRows=devKeys.length? devKeys.map(function(nm){ return '<tr><td>'+nm+'</td><td>'+dev[nm]+' шт</td></tr>'; }).join("") : '<tr><td colspan="2" class="muted">Устройств нет</td></tr>';
+  var ov=ensureOverlay("specPrev");
+  ov.querySelector(".tp-box").innerHTML='<div class="tp-head"><b>Спецификация сетей — '+f.name+'</b></div>'
+    +'<div class="spec-wrap"><div><h4>Трассы (метраж)</h4><table class="spec"><tr><th>Сеть</th><th>Линий</th><th>Длина</th></tr>'+rows+'</table></div>'
+    +'<div><h4>Устройства</h4><table class="spec"><tr><th>Тип</th><th>Кол-во</th></tr>'+devRows+'</table></div></div>'
+    +'<div class="tp-foot"><button class="tp-close">Закрыть</button></div>';
+  ov.style.display="flex";
 }
 function buildCatalogUI(){
   var catSel=document.getElementById("catalogCategory"); catSel.innerHTML="";
@@ -1131,6 +1246,7 @@ function setupUI(){
   document.getElementById("addFloor").addEventListener("click", function(){ var f=emptyFloor("Этаж "+(S.project.floors.length+1)); S.project.floors.push(f); S.floorId=f.id; buildFloorUI(); centerView(); requestDraw(); refreshInspector(); });
   document.getElementById("btnPng").addEventListener("click", exportPNG);
   document.getElementById("btnPdf").addEventListener("click", exportPDF);
+  var bs=document.getElementById("btnSpec"); if(bs) bs.addEventListener("click", openSpec);
   document.getElementById("btnAddTexture").addEventListener("click", function(){ document.getElementById("texInput").click(); });
   document.getElementById("texInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(fl) addTexture(fl); e.target.value=""; });
 
@@ -1138,7 +1254,7 @@ function setupUI(){
   window.addEventListener("keydown", function(e){
     if(e.target.tagName==="INPUT"||e.target.tagName==="SELECT") return;
     if(e.code==="Space"){ S.spaceDown=true; }
-    var map={KeyV:"select",KeyW:"wall",KeyR:"room",KeyD:"door",KeyO:"window",KeyM:"measure"};
+    var map={KeyV:"select",KeyW:"wall",KeyR:"room",KeyD:"door",KeyO:"window",KeyM:"measure",KeyT:"route"};
     if(map[e.code]) setTool(map[e.code]);
     if(e.code==="Escape"){ S.draft=null; S.measure=null; setTool("select"); }
     if((e.code==="Delete"||e.code==="Backspace") && S.selection){ deleteObject(S.selection); }
@@ -1166,7 +1282,7 @@ function showMode(mode){
 function init(){
   if(!load()) newProject(true);
   if(!S.project.textures) S.project.textures={};
-  buildCatalogUI(); buildFloorUI(); setupUI();
+  buildCatalogUI(); buildNetUI(); buildFloorUI(); setupUI();
   renderTextureList(); refreshInspector();
   var stage=document.getElementById("stage");
   if(window.ResizeObserver){ new ResizeObserver(function(){ resize2D(); resize3D(); centerViewIfEmptyOnce(); requestDraw(); }).observe(stage); }

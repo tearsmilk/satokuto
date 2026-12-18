@@ -69,8 +69,14 @@ button.danger:hover{background:#4a2b25}
 /* Statusbar */
 #statusbar{display:flex;align-items:center;gap:10px;padding:5px 12px;background:var(--panel);border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 
-/* Окно развёртки плитки */
-#tilePrev{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+/* Окно развёртки плитки / спецификации */
+#tilePrev,.tp-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:50}
+.spec-wrap{display:flex;gap:24px;flex-wrap:wrap}
+.spec-wrap h4{margin:4px 0 8px;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+table.spec{border-collapse:collapse;font-size:13px;min-width:230px}
+table.spec th{text-align:left;color:var(--muted);font-weight:600;padding:4px 14px 6px 0;border-bottom:1px solid var(--line)}
+table.spec td{padding:5px 14px 5px 0;border-bottom:1px solid var(--line)}
+table.spec i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:middle}
 .tp-box{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;max-width:94vw;max-height:94vh;overflow:auto}
 .tp-head{font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.6}
 .tp-head b{font-size:15px}
