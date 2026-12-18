@@ -42,7 +42,7 @@ function emptyFloor(name){
   return {id:uid(), name:name||"Этаж 1", walls:[], rooms:[], openings:[], items:[], routes:[]};
 }
 function newProject(withSample){
-  var p = {name:"Мой дом", units:"см", textures:{}, floors:[emptyFloor("Этаж 1")]};
+  var p = {name:"Мой дом", units:"см", textures:{}, models:{}, floors:[emptyFloor("Этаж 1")]};
   S.project = p; S.floorId = p.floors[0].id;
   ensureSite();
   if(withSample){ addSampleRoom(); addSampleEngineering(); addSampleSite(); }
@@ -788,6 +788,7 @@ function refreshInspector(){
     html+=numRow("Поворот (°)", it.rot||0, "itRot")
       +'<div class="row"><label>Быстрый поворот</label><span><button data-rot="-90">⟲</button> <button data-rot="90">⟳</button></span></div>';
     if(def.kind==="furniture") html+=texRow("Текстура/цвет","itTex", it.texId, it.color);
+    if(def.kind==="furniture") html+=modelRow(it);
     html+=delBtn();
   } else if(sel.type==="opening"){ var op=openingById(sel.id);
     html+=title(op.type==="door"?"Дверь":"Окно")
@@ -812,6 +813,16 @@ function numRow(lbl,val,id,ro){ return '<div class="row"><label>'+lbl+'</label><
 function textRow(lbl,val,id){ return '<div class="row"><label>'+lbl+'</label></div><div class="row"><input type="text" class="full" data-k="'+id+'" value="'+(val||"").replace(/"/g,'&quot;')+'"></div>'; }
 function delBtn(){ return '<button class="danger wide" data-del="1" style="margin-top:8px">Удалить объект</button>'; }
 function zoneBtn(name,color){ return '<button data-zone="'+color+'" style="padding:4px 8px;font-size:12px"><span class="swatch" style="width:13px;height:13px;margin-right:4px;background:'+color+'"></span>'+name+'</button>'; }
+function modelRow(it){
+  var models=S.project.models||{}, keys=Object.keys(models), cur=it.modelId||"";
+  var opts='<option value="">— коробка —</option>'+keys.map(function(k){ return '<option value="'+k+'"'+(cur===k?" selected":"")+'>'+((models[k].name||k).replace(/</g,"&lt;"))+'</option>'; }).join("");
+  var html='<div class="row" style="margin-top:4px"><label><b>3D-модель</b></label></div>'
+    +'<div class="row"><select class="full" data-modelsel="1">'+opts+'</select></div>'
+    +'<div class="row"><button class="full" data-modelload="1">Загрузить .glb / .gltf</button></div>';
+  if(cur) html+='<div class="row"><button class="full" data-modelclear="1">Убрать модель (вернуть коробку)</button></div>';
+  html+='<p class="muted" style="margin:2px 0">Модель авто-масштабируется под габариты. Лучше .glb (самодостаточный файл).</p>';
+  return html;
+}
 function opt(v,label,cur){ return '<option value="'+v+'"'+(cur===v?' selected':'')+'>'+label+'</option>'; }
 function tileBlock(obj, kind){
   var t=obj.tile||{}; var on=!!t.on;
@@ -843,6 +854,9 @@ function bindInspector(){
     inp.addEventListener("change", function(){ applyField(inp.getAttribute("data-k"), inp.value); });
   });
   body.querySelectorAll("button[data-rot]").forEach(function(b){ b.addEventListener("click", function(){ var it=itemById(S.selection.id); it.rot=((it.rot||0)+parseInt(b.getAttribute("data-rot"),10)+360)%360; save(); requestDraw(); refreshInspector(); }); });
+  var msel=body.querySelector("[data-modelsel]"); if(msel) msel.addEventListener("change", function(){ var it=itemById(S.selection.id); it.modelId=msel.value||null; if(it.modelId)parseModel(it.modelId); save(); requestDraw(); refreshInspector(); if(!document.getElementById("canvas3d").hidden)rebuild3D(false); });
+  var mload=body.querySelector("button[data-modelload]"); if(mload) mload.addEventListener("click", function(){ S.modelTargetId=S.selection.id; document.getElementById("modelInput").click(); });
+  var mclr=body.querySelector("button[data-modelclear]"); if(mclr) mclr.addEventListener("click", function(){ var it=itemById(S.selection.id); it.modelId=null; save(); requestDraw(); refreshInspector(); if(!document.getElementById("canvas3d").hidden)rebuild3D(false); });
   body.querySelectorAll("button[data-swing]").forEach(function(b){ b.addEventListener("click", function(){ var op=openingById(S.selection.id); op.swing=(op.swing||1)*-1; save(); requestDraw(); }); });
   var del=body.querySelector("button[data-del]"); if(del) del.addEventListener("click", function(){ deleteObject(S.selection); });
   body.querySelectorAll("button[data-zone]").forEach(function(b){ b.addEventListener("click", function(){ var r=roomById(S.selection.id); r.floorColor=b.getAttribute("data-zone"); r.floorTexId=null; _patCache={}; save(); requestDraw(); refreshInspector(); }); });
@@ -924,12 +938,42 @@ function renderTextureList(){
   });
 }
 
+/* ===== Готовые 3D-модели (.glb/.gltf) ===== */
+var _modelCache={}, _gltf=null;
+function dataURLtoAB(dataURL){ var b=atob(dataURL.split(",")[1]); var n=b.length, u=new Uint8Array(n); for(var i=0;i<n;i++)u[i]=b.charCodeAt(i); return u.buffer; }
+function parseModel(id){
+  if(_modelCache[id]) return;
+  var md=S.project.models&&S.project.models[id]; if(!md){ return; }
+  _modelCache[id]="loading";
+  try{
+    if(!_gltf) _gltf=new THREE.GLTFLoader();
+    _gltf.parse(dataURLtoAB(md.data), "", function(gltf){
+      _modelCache[id]={scene: gltf.scene || (gltf.scenes&&gltf.scenes[0])};
+      if(S.three && !document.getElementById("canvas3d").hidden) rebuild3D(false);
+    }, function(){ _modelCache[id]="error"; setStatus("Не удалось прочитать модель (нужен .glb)"); });
+  }catch(e){ _modelCache[id]="error"; }
+}
+function addModel(file, targetItemId){
+  var reader=new FileReader();
+  reader.onload=function(){
+    var id=uid();
+    if(!S.project.models) S.project.models={};
+    S.project.models[id]={name:file.name, data:reader.result};
+    delete _modelCache[id];
+    if(targetItemId){ var it=itemById(targetItemId); if(it) it.modelId=id; }
+    parseModel(id); save(); requestDraw(); refreshInspector();
+    setStatus("Модель загружена: "+file.name);
+  };
+  reader.readAsDataURL(file);
+}
+
 /* ===================== 3D ===================== */
 function build3D(){
   var host=document.getElementById("canvas3d");
   if(!S.three){
     var renderer=new THREE.WebGLRenderer({canvas:host, antialias:true, preserveDrawingBuffer:true});
     renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+    if(THREE.sRGBEncoding!==undefined) renderer.outputEncoding=THREE.sRGBEncoding;
     var scene=new THREE.Scene(); scene.background=new THREE.Color(0xaccbe6);
     var camera=new THREE.PerspectiveCamera(55,1,0.05,2000);
     var controls=new THREE.OrbitControls(camera, renderer.domElement);
@@ -1050,6 +1094,21 @@ function buildContext(G, ctx, baseYcm, isSite, m){
       var mk=new THREE.Mesh(new THREE.SphereGeometry(0.06,12,12), new THREE.MeshStandardMaterial({color:col, emissive:col.clone().multiplyScalar(0.3)}));
       mk.position.set(ox, by+yy, oz); G.add(mk); return;
     }
+    // готовая 3D-модель вместо коробки
+    if(it.modelId && S.project.models && S.project.models[it.modelId]){
+      var cached=_modelCache[it.modelId];
+      if(cached && cached.scene){
+        var obj3=cached.scene.clone(true);
+        var bb=new THREE.Box3().setFromObject(obj3), size=new THREE.Vector3(), ctr=new THREE.Vector3();
+        bb.getSize(size); bb.getCenter(ctr);
+        var tw=m(it.w||def.w||50), td=m(it.d||def.d||50), th2=m(it.h||def.h||50);
+        var sc=Math.min(tw/(size.x||1), td/(size.z||1), th2/(size.y||1)); if(!isFinite(sc)||sc<=0) sc=1;
+        obj3.scale.setScalar(sc);
+        obj3.position.set(-ctr.x*sc, -bb.min.y*sc, -ctr.z*sc);
+        var grp=new THREE.Group(); grp.add(obj3); grp.position.set(ox, by, oz); grp.rotation.y=-(it.rot||0)*Math.PI/180; G.add(grp);
+        return;
+      } else { parseModel(it.modelId); } // пока грузится — покажем коробку
+    }
     var geo=new THREE.BoxGeometry(m(it.w||def.w||50), m(it.h||def.h||50), m(it.d||def.d||50));
     var mat=new THREE.MeshStandardMaterial({color:new THREE.Color(it.color||def.color||"#90a4ae"), roughness:0.8});
     var tex=texFor(it.texId, (it.w||50)/(it.texSize||40), (it.h||50)/(it.texSize||40));
@@ -1160,7 +1219,7 @@ function tick(){ if(needDraw && !document.getElementById("canvas2d").hidden){ re
 /* ===================== UI ===================== */
 function setStatus(t){ document.getElementById("statusInfo").textContent=t; }
 function setTool(t){
-  S.tool=t; S.placingId=null; if(t!=="wall"&&t!=="room")S.draft=null;
+  S.tool=t; if(t!=="place") S.placingId=null; if(t!=="wall"&&t!=="room")S.draft=null;
   document.querySelectorAll("#toolbar .tool").forEach(function(b){ b.classList.toggle("active", b.getAttribute("data-tool")===t); });
   document.querySelectorAll(".cat-item").forEach(function(b){ b.classList.remove("active"); });
   var hints={select:"Клик — выбрать · тяни узлы/объекты · колесо — зум · пробел+тащи — панорама",
@@ -1242,13 +1301,14 @@ function setupUI(){
   document.getElementById("btnNew").addEventListener("click", function(){ if(confirm("Начать новый проект? Текущий будет очищен (сделай «Сохранить», если нужно).")){ newProject(true); buildFloorUI(); renderTextureList(); refreshInspector(); requestDraw(); } });
   document.getElementById("btnSave").addEventListener("click", downloadJSON);
   document.getElementById("btnLoad").addEventListener("click", function(){ document.getElementById("fileInput").click(); });
-  document.getElementById("fileInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(!fl)return; var rd=new FileReader(); rd.onload=function(){ try{ S.project=JSON.parse(rd.result); S.floorId=S.project.floors[0].id; if(!S.project.textures)S.project.textures={}; S.selection=null; if(S.three){S.three.texCache={};} buildFloorUI(); renderTextureList(); centerView(); requestDraw(); refreshInspector(); setStatus("Проект загружен"); }catch(err){ alert("Не удалось открыть файл"); } }; rd.readAsText(fl); e.target.value=""; });
+  document.getElementById("fileInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(!fl)return; var rd=new FileReader(); rd.onload=function(){ try{ S.project=JSON.parse(rd.result); S.floorId=S.project.floors[0].id; if(!S.project.textures)S.project.textures={}; if(!S.project.models)S.project.models={}; S.selection=null; _modelCache={}; if(S.three){S.three.texCache={};} buildFloorUI(); renderTextureList(); centerView(); requestDraw(); refreshInspector(); setStatus("Проект загружен"); }catch(err){ alert("Не удалось открыть файл"); } }; rd.readAsText(fl); e.target.value=""; });
   document.getElementById("addFloor").addEventListener("click", function(){ var f=emptyFloor("Этаж "+(S.project.floors.length+1)); S.project.floors.push(f); S.floorId=f.id; buildFloorUI(); centerView(); requestDraw(); refreshInspector(); });
   document.getElementById("btnPng").addEventListener("click", exportPNG);
   document.getElementById("btnPdf").addEventListener("click", exportPDF);
   var bs=document.getElementById("btnSpec"); if(bs) bs.addEventListener("click", openSpec);
   document.getElementById("btnAddTexture").addEventListener("click", function(){ document.getElementById("texInput").click(); });
   document.getElementById("texInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(fl) addTexture(fl); e.target.value=""; });
+  document.getElementById("modelInput").addEventListener("change", function(e){ var fl=e.target.files[0]; if(fl) addModel(fl, S.modelTargetId); S.modelTargetId=null; e.target.value=""; });
 
   // клавиатура
   window.addEventListener("keydown", function(e){
@@ -1282,6 +1342,7 @@ function showMode(mode){
 function init(){
   if(!load()) newProject(true);
   if(!S.project.textures) S.project.textures={};
+  if(!S.project.models) S.project.models={};
   buildCatalogUI(); buildNetUI(); buildFloorUI(); setupUI();
   renderTextureList(); refreshInspector();
   var stage=document.getElementById("stage");
