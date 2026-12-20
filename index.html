@@ -67,13 +67,13 @@
 
   .platter{
     position:absolute;inset:4%;border-radius:50%;
-    background:
-      repeating-radial-gradient(circle at 50% 50%,var(--groove-a) 0 1.5px,var(--groove-b) 1.5px 3px);
+    background:repeating-radial-gradient(circle at 50% 50%,#191919 0 3px,#242424 3px 6px);
     border:1px solid #000;
     box-shadow:0 22px 60px -18px #000, 0 0 0 10px #1f1f1f, 0 0 0 11px #000, inset 0 0 60px #000;
+    will-change:transform; transform:translateZ(0); backface-visibility:hidden;
   }
   .platter::after{content:"";position:absolute;inset:0;border-radius:50%;
-    background:conic-gradient(from 0deg,#ffffff10,transparent 12%,#ffffff08 25%,transparent 40%,#ffffff10 55%,transparent 70%,#ffffff08 85%,transparent)}
+    background:radial-gradient(circle at 35% 28%,rgba(255,255,255,.10),transparent 42%)}
   .label{
     position:absolute;inset:33%;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;
     text-align:center;background:radial-gradient(circle at 50% 45%,#5a5a5a,#3c3c3c 70%,#333);
@@ -88,13 +88,13 @@
   .ring .bg{stroke:#00000066;stroke-width:6}
   .ring .fg{stroke:#c9c9c9;stroke-width:6}
 
-  .tonearm{position:absolute;top:2%;right:-2%;width:30%;height:30%;pointer-events:none;transform-origin:88% 12%;
-    transition:transform .5s ease}
-  .deck.playing .tonearm{transform:rotate(26deg)}
-  .tonearm .arm{position:absolute;top:10%;right:12%;width:70%;height:6px;background:linear-gradient(90deg,#8a8a8a,#bcbcbc);
-    border-radius:3px;transform-origin:right center;transform:rotate(38deg);box-shadow:0 1px 3px #000}
-  .tonearm .pivot{position:absolute;top:4%;right:6%;width:16%;aspect-ratio:1;border-radius:50%;
-    background:radial-gradient(circle at 40% 35%,#cfcfcf,#777);border:1px solid #000}
+  .tonearm{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:visible}
+  .tonearm .ta{transform-box:view-box;transform-origin:74px 12px;transition:transform .6s ease;transform:rotate(14deg)}
+  .deck.playing .tonearm .ta{transform:rotate(0deg)}
+  .tonearm .arm{stroke:#bcbcbc;stroke-width:2.2;stroke-linecap:round}
+  .tonearm .piv{fill:#9a9a9a;stroke:#000;stroke-width:.5}
+  .tonearm .cw{fill:#d4d4d4;stroke:#000;stroke-width:.5}
+  .tonearm .head{fill:#b8b8b8;stroke:#000;stroke-width:.5}
 
   .trk{font-weight:700;color:var(--txt);max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
   .trk .d{color:var(--mut);font-weight:500}
@@ -211,7 +211,7 @@
           <div class="label"><div class="lname" id="lnameA">Нет трека</div><div class="lsub">ДЕКА A</div></div>
           <div class="spindle"></div>
         </div>
-        <div class="tonearm"><div class="pivot"></div><div class="arm"></div></div>
+        <svg class="tonearm" viewBox="0 0 100 100"><g class="ta"><line class="arm" x1="74" y1="12" x2="66" y2="30"/><circle class="piv" cx="74" cy="12" r="3.2"/><circle class="cw" cx="78.5" cy="8.5" r="2.2"/><rect class="head" x="63.6" y="27.8" width="5" height="4.6" rx="1"/></g></svg>
         <div class="drop-hint">бросай сюда</div>
       </div>
       <div class="trk" id="trkA">Дека A <span class="d">· играет сейчас</span></div>
@@ -243,7 +243,7 @@
           <div class="label"><div class="lname" id="lnameB">Нет трека</div><div class="lsub">ДЕКА B</div></div>
           <div class="spindle"></div>
         </div>
-        <div class="tonearm"><div class="pivot"></div><div class="arm"></div></div>
+        <svg class="tonearm" viewBox="0 0 100 100"><g class="ta"><line class="arm" x1="74" y1="12" x2="66" y2="30"/><circle class="piv" cx="74" cy="12" r="3.2"/><circle class="cw" cx="78.5" cy="8.5" r="2.2"/><rect class="head" x="63.6" y="27.8" width="5" height="4.6" rx="1"/></g></svg>
         <div class="drop-hint">бросай сюда</div>
       </div>
       <div class="trk" id="trkB">Дека B <span class="d">· следующий трек</span></div>
@@ -281,7 +281,7 @@ const RING = 2*Math.PI*47;
 class Deck{
   constructor(side){
     this.side=side; this.buffer=null; this.src=null; this.playing=false;
-    this.startCtxTime=0; this.startOffset=0; this.cuePoint=0; this.rate=1; this.angle=0;
+    this.startCtxTime=0; this.startOffset=0; this.cuePoint=0; this.rate=1; this.angle=0; this.spin=0;
     this.low=ctx.createBiquadFilter(); this.low.type="lowshelf";  this.low.frequency.value=200;
     this.mid=ctx.createBiquadFilter(); this.mid.type="peaking";   this.mid.frequency.value=1000; this.mid.Q.value=0.8;
     this.hi=ctx.createBiquadFilter();  this.hi.type="highshelf";  this.hi.frequency.value=3200;
@@ -377,16 +377,29 @@ $("#swapBtn").onclick=()=>{ const a=decks.A,b=decks.B; [a.buffer,b.buffer]=[b.bu
   const nA=$("#lnameA").textContent,nB=$("#lnameB").textContent; setName("A",nB);setName("B",nA); sync("A");sync("B"); menus.forEach(m=>m.classList.remove("open")); };
 
 // ---- animation loop ----
-let last=performance.now();
-function loop(now){ const dt=(now-last)/1000; last=now;
-  for(const s of ["A","B"]){ const d=decks[s],plat=$("#plat"+s);
-    if(d.playing) d.angle=(d.angle+dt*d.rate*220)%360;
-    plat.style.transform=`rotate(${d.angle}deg)`;
-    const prog = d.duration? d.position()/d.duration : 0;
-    $("#ring"+s).style.strokeDasharray=RING; $("#ring"+s).style.strokeDashoffset=RING*(1-Math.min(1,Math.max(0,prog)));
-    $("#time"+s).textContent=fmt(d.position())+" / "+fmt(d.duration);
-    $("#vu"+s).style.height=(d.vu()*150)+"%";
+const refs={};
+for(const s of ["A","B"]) refs[s]={plat:$("#plat"+s),ring:$("#ring"+s),time:$("#time"+s),vu:$("#vu"+s)};
+for(const s of ["A","B"]) refs[s].ring.style.strokeDasharray=RING;
+const BASE=190; // град/с ≈ 32 об/мин
+let last=performance.now(), acc=0;
+function loop(now){
+  let dt=(now-last)/1000; last=now; if(dt>0.05) dt=0.05; // не даём кадру «прыгать»
+  // вращение каждый кадр (дёшево — диск на GPU-слое), с инерцией разгона/торможения
+  for(const s of ["A","B"]){ const d=decks[s],r=refs[s];
+    const target = d.playing ? d.rate*BASE : 0;
+    d.spin += (target-d.spin)*Math.min(1,dt*3.5);
+    if(d.spin>0.02 || d.angle!==0){ d.angle=(d.angle+d.spin*dt)%360; r.plat.style.transform="rotate("+d.angle.toFixed(2)+"deg)"; }
     if(d.playing && d.position()>=d.duration-0.03){ d.pause(); d.startOffset=0; }
+  }
+  // тяжёлые DOM-обновления (кольцо/время/уровни) ~12 раз в секунду
+  acc+=dt;
+  if(acc>=0.08){ acc=0;
+    for(const s of ["A","B"]){ const d=decks[s],r=refs[s];
+      const prog=d.duration?Math.min(1,Math.max(0,d.position()/d.duration)):0;
+      r.ring.style.strokeDashoffset=RING*(1-prog);
+      r.time.textContent=fmt(d.position())+" / "+fmt(d.duration);
+      r.vu.style.height=(d.vu()*150)+"%";
+    }
   }
   requestAnimationFrame(loop);
 }
