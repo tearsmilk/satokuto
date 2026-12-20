@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Satokuto DJ Decks</title>
+<style>
+  :root{
+    --bg:#2b2b2b; --bg2:#242424; --panel:#363636; --panel2:#3f3f3f; --raise:#4a4a4a;
+    --line:#1c1c1c; --line2:#555; --txt:#d4d4d4; --mut:#8c8c8c; --hi:#e8e8e8;
+    --groove-a:#1a1a1a; --groove-b:#242424;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:var(--bg); color:var(--txt);
+    font:12px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,sans-serif;
+    -webkit-font-smoothing:antialiased; user-select:none; overflow:hidden;
+  }
+  .app{display:flex;flex-direction:column;height:100vh;min-height:560px}
+
+  /* ---- Photoshop-style toolbar ---- */
+  .menubar{
+    display:flex;align-items:stretch;gap:2px;height:34px;padding:0 8px;
+    background:linear-gradient(180deg,#3a3a3a,#2f2f2f);
+    border-bottom:1px solid var(--line);position:relative;z-index:50;
+  }
+  .brand{display:flex;align-items:center;font-weight:700;letter-spacing:2px;color:var(--mut);padding:0 12px 0 4px;font-size:11px}
+  .menu{position:relative;display:flex}
+  .mbtn{
+    display:flex;align-items:center;gap:6px;background:transparent;border:1px solid transparent;
+    color:var(--txt);padding:0 11px;cursor:pointer;font-size:12px;font-weight:600;border-radius:4px;margin:4px 0;
+  }
+  .mbtn:hover{background:var(--panel2);border-color:var(--line2)}
+  .mbtn .car{color:var(--mut);font-size:9px}
+  .menu.open .mbtn{background:var(--raise);border-color:var(--line2)}
+  .flyout{
+    position:absolute;top:34px;left:0;min-width:230px;background:var(--panel);
+    border:1px solid var(--line);border-radius:6px;box-shadow:0 14px 34px -10px #000,0 0 0 1px #0006;
+    padding:10px;display:none;
+  }
+  .menu.open .flyout{display:block}
+  .flyout.wide{min-width:270px}
+  .flyout .ttl{color:var(--mut);font-size:10px;letter-spacing:1px;text-transform:uppercase;margin:2px 2px 8px}
+  .mi{display:flex;align-items:center;gap:8px;width:100%;background:var(--panel2);border:1px solid var(--line);
+    color:var(--txt);padding:8px 10px;border-radius:5px;cursor:pointer;font-size:12px;font-weight:600;margin-bottom:6px}
+  .mi:hover{background:var(--raise)}
+  .mi:last-child{margin-bottom:0}
+
+  .ctl{margin-bottom:11px}
+  .ctl:last-child{margin-bottom:2px}
+  .ctl .lab{display:flex;justify-content:space-between;color:var(--mut);font-size:10px;letter-spacing:.5px;margin-bottom:6px;font-weight:600}
+  .ctl .lab .v{color:var(--hi)}
+  input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:4px;border-radius:3px;
+    background:#222;outline:none;border:1px solid #111}
+  input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:3px;
+    background:linear-gradient(180deg,#d8d8d8,#9a9a9a);border:1px solid #111;cursor:pointer;box-shadow:0 1px 2px #000}
+  .sep{height:1px;background:var(--line);margin:9px 0}
+
+  .spacer{flex:1}
+
+  /* ---- main: huge centered discs ---- */
+  main{flex:1;display:flex;align-items:center;justify-content:center;gap:4vw;padding:18px 3vw;min-height:0;position:relative;
+    background:radial-gradient(1200px 600px at 50% 40%,#313131,var(--bg) 70%)}
+  .deck{display:flex;flex-direction:column;align-items:center;gap:14px;min-width:0}
+  .disc-stage{position:relative;width:min(40vw,74vh);aspect-ratio:1;max-width:560px}
+
+  .platter{
+    position:absolute;inset:4%;border-radius:50%;
+    background:repeating-radial-gradient(circle at 50% 50%,#191919 0 3px,#242424 3px 6px);
+    border:1px solid #000;
+    box-shadow:0 22px 60px -18px #000, 0 0 0 10px #1f1f1f, 0 0 0 11px #000, inset 0 0 60px #000;
+    will-change:transform; transform:translateZ(0); backface-visibility:hidden;
+  }
+  .platter::after{content:"";position:absolute;inset:0;border-radius:50%;
+    background:radial-gradient(circle at 35% 28%,rgba(255,255,255,.10),transparent 42%)}
+  .label{
+    position:absolute;inset:33%;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;background:radial-gradient(circle at 50% 45%,#5a5a5a,#3c3c3c 70%,#333);
+    border:1px solid #2a2a2a;box-shadow:inset 0 0 20px #0008;overflow:hidden;padding:6% }
+  .label .lname{font-weight:700;font-size:clamp(10px,1.3vw,15px);color:var(--hi);max-width:100%;
+    overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+  .label .lsub{color:var(--mut);font-size:10px;margin-top:4px;letter-spacing:1px}
+  .spindle{position:absolute;inset:48.5%;border-radius:50%;background:linear-gradient(180deg,#cfcfcf,#888);box-shadow:0 0 0 2px #000}
+  .marker{position:absolute;top:5%;left:calc(50% - 2px);width:4px;height:12%;border-radius:2px;background:#bbb;box-shadow:0 0 4px #000}
+  .ring{position:absolute;inset:0;transform:rotate(-90deg);pointer-events:none}
+  .ring circle{fill:none;stroke-linecap:round}
+  .ring .bg{stroke:#00000066;stroke-width:6}
+  .ring .fg{stroke:#c9c9c9;stroke-width:6}
+
+  .tonearm{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;overflow:visible}
+  .tonearm .ta{transform-box:view-box;transform-origin:74px 12px;transition:transform .6s ease;transform:rotate(14deg)}
+  .deck.playing .tonearm .ta{transform:rotate(0deg)}
+  .tonearm .arm{stroke:#bcbcbc;stroke-width:2.2;stroke-linecap:round}
+  .tonearm .piv{fill:#9a9a9a;stroke:#000;stroke-width:.5}
+  .tonearm .cw{fill:#d4d4d4;stroke:#000;stroke-width:.5}
+  .tonearm .head{fill:#b8b8b8;stroke:#000;stroke-width:.5}
+
+  .trk{font-weight:700;color:var(--txt);max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
+  .trk .d{color:var(--mut);font-weight:500}
+  .transport{display:flex;align-items:center;gap:8px}
+  .tbtn{background:var(--panel2);border:1px solid var(--line);color:var(--txt);width:46px;height:38px;border-radius:6px;
+    cursor:pointer;font-size:14px;font-weight:700;box-shadow:inset 0 1px 0 #ffffff14}
+  .tbtn:hover{background:var(--raise)}
+  .tbtn:active{transform:translateY(1px)}
+  .tbtn.play{width:88px}
+  .deck.playing .tbtn.play{background:var(--raise);box-shadow:inset 0 0 0 1px var(--line2)}
+  .time{color:var(--mut);font-variant-numeric:tabular-nums;min-width:86px;text-align:center}
+
+  /* center crossfader column */
+  .center{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;align-self:center}
+  .xlabel{color:var(--mut);font-size:10px;letter-spacing:2px}
+  .vcol{display:flex;align-items:center;gap:12px}
+  .vu{width:9px;height:150px;background:#1d1d1d;border:1px solid #000;border-radius:5px;position:relative;overflow:hidden}
+  .vu>i{position:absolute;left:0;right:0;bottom:0;height:0%;background:linear-gradient(0deg,#6a6a6a,#d0d0d0)}
+  .xf{width:150px}
+  .ends{display:flex;justify-content:space-between;width:160px;color:var(--mut);font-weight:700}
+
+  .footer{height:26px;display:flex;align-items:center;gap:14px;padding:0 12px;background:var(--bg2);
+    border-top:1px solid var(--line);color:var(--mut);font-size:11px}
+  .kbd{background:#1d1d1d;border:1px solid var(--line);border-radius:4px;padding:0 6px;color:var(--txt)}
+  .drop-hint{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+    border:2px dashed var(--line2);border-radius:50%;background:#00000088;color:var(--txt);font-weight:700;z-index:4}
+  .deck.dragover .drop-hint{display:flex}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Photoshop-style menubar -->
+  <div class="menubar" id="menubar">
+    <div class="brand">SATOKUTO</div>
+
+    <div class="menu" data-menu>
+      <button class="mbtn">Файл <span class="car">▾</span></button>
+      <div class="flyout">
+        <div class="ttl">Треки</div>
+        <button class="mi" data-load="A">⭑ Загрузить на деку A…</button>
+        <button class="mi" data-load="B">⭑ Загрузить на деку B…</button>
+        <div class="sep"></div>
+        <button class="mi" id="swapBtn">⇄ Поменять деки A ↔ B</button>
+      </div>
+    </div>
+
+    <div class="menu" data-menu>
+      <button class="mbtn">Дека A <span class="car">▾</span></button>
+      <div class="flyout wide">
+        <div class="ttl">Дека A — настройки</div>
+        <div class="ctl"><div class="lab"><span>ТЕМП / СКОРОСТЬ</span><span class="v" id="tempoValA">100%</span></div><input type="range" data-tempo="A" min="50" max="150" value="100"></div>
+        <div class="sep"></div>
+        <div class="ctl"><div class="lab"><span>ВЫСОКИЕ (HI)</span><span class="v" id="hiValA">0 dB</span></div><input type="range" data-eq="A" data-band="hi" min="-24" max="12" value="0"></div>
+        <div class="ctl"><div class="lab"><span>СРЕДНИЕ (MID)</span><span class="v" id="midValA">0 dB</span></div><input type="range" data-eq="A" data-band="mid" min="-24" max="12" value="0"></div>
+        <div class="ctl"><div class="lab"><span>НИЗКИЕ (LOW)</span><span class="v" id="lowValA">0 dB</span></div><input type="range" data-eq="A" data-band="low" min="-24" max="12" value="0"></div>
+        <div class="sep"></div>
+        <div class="ctl"><div class="lab"><span>БАС-БУСТ</span><span class="v" id="bassValA">+0 dB</span></div><input type="range" data-bass="A" min="0" max="18" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ФИЛЬТР (LP ◄ ► HP)</span><span class="v" id="filtValA">off</span></div><input type="range" data-filter="A" min="-100" max="100" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ЭХО</span><span class="v" id="echoValA">0%</span></div><input type="range" data-echo="A" min="0" max="90" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ГРОМКОСТЬ</span><span class="v" id="volValA">100%</span></div><input type="range" data-vol="A" min="0" max="100" value="100"></div>
+      </div>
+    </div>
+
+    <div class="menu" data-menu>
+      <button class="mbtn">Дека B <span class="car">▾</span></button>
+      <div class="flyout wide">
+        <div class="ttl">Дека B — настройки</div>
+        <div class="ctl"><div class="lab"><span>ТЕМП / СКОРОСТЬ</span><span class="v" id="tempoValB">100%</span></div><input type="range" data-tempo="B" min="50" max="150" value="100"></div>
+        <div class="sep"></div>
+        <div class="ctl"><div class="lab"><span>ВЫСОКИЕ (HI)</span><span class="v" id="hiValB">0 dB</span></div><input type="range" data-eq="B" data-band="hi" min="-24" max="12" value="0"></div>
+        <div class="ctl"><div class="lab"><span>СРЕДНИЕ (MID)</span><span class="v" id="midValB">0 dB</span></div><input type="range" data-eq="B" data-band="mid" min="-24" max="12" value="0"></div>
+        <div class="ctl"><div class="lab"><span>НИЗКИЕ (LOW)</span><span class="v" id="lowValB">0 dB</span></div><input type="range" data-eq="B" data-band="low" min="-24" max="12" value="0"></div>
+        <div class="sep"></div>
+        <div class="ctl"><div class="lab"><span>БАС-БУСТ</span><span class="v" id="bassValB">+0 dB</span></div><input type="range" data-bass="B" min="0" max="18" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ФИЛЬТР (LP ◄ ► HP)</span><span class="v" id="filtValB">off</span></div><input type="range" data-filter="B" min="-100" max="100" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ЭХО</span><span class="v" id="echoValB">0%</span></div><input type="range" data-echo="B" min="0" max="90" value="0"></div>
+        <div class="ctl"><div class="lab"><span>ГРОМКОСТЬ</span><span class="v" id="volValB">100%</span></div><input type="range" data-vol="B" min="0" max="100" value="100"></div>
+      </div>
+    </div>
+
+    <div class="menu" data-menu>
+      <button class="mbtn">Микс <span class="car">▾</span></button>
+      <div class="flyout">
+        <div class="ttl">Микс</div>
+        <div class="ctl"><div class="lab"><span>КРОССФЕЙДЕР A ◄ ► B</span><span class="v" id="xfVal">центр</span></div><input type="range" id="xfaderM" min="0" max="100" value="50"></div>
+        <div class="ctl"><div class="lab"><span>МАСТЕР-ГРОМКОСТЬ</span><span class="v" id="masterVal">90%</span></div><input type="range" id="master" min="0" max="100" value="90"></div>
+      </div>
+    </div>
+
+    <div class="spacer"></div>
+    <div class="menu" data-menu>
+      <button class="mbtn">?</button>
+      <div class="flyout" style="right:0;left:auto">
+        <div class="ttl">Справка</div>
+        <div style="color:var(--txt);line-height:1.6">
+          Загрузи трек на деку A и следующий на B через меню «Файл».<br>
+          Большие диски — твои вертушки, крутятся при игре.<br>
+          Все настройки темпа/эквалайзера/эффектов — в меню «Дека A», «Дека B».<br>
+          Микс и мастер — в меню «Микс».<br><br>
+          <b>Клавиши:</b> Space — дека A, Shift+Space — дека B, ←/→ — кроссфейдер.<br><br>
+          Всё работает локально, файлы никуда не загружаются.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <main>
+    <!-- DECK A -->
+    <section class="deck" id="deckA" data-side="A">
+      <div class="disc-stage">
+        <svg class="ring" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="47"/><circle class="fg" id="ringA" cx="50" cy="50" r="47"/></svg>
+        <div class="platter" id="platA">
+          <div class="marker"></div>
+          <div class="label"><div class="lname" id="lnameA">Нет трека</div><div class="lsub">ДЕКА A</div></div>
+          <div class="spindle"></div>
+        </div>
+        <svg class="tonearm" viewBox="0 0 100 100"><g class="ta"><line class="arm" x1="74" y1="12" x2="66" y2="30"/><circle class="piv" cx="74" cy="12" r="3.2"/><circle class="cw" cx="78.5" cy="8.5" r="2.2"/><rect class="head" x="63.6" y="27.8" width="5" height="4.6" rx="1"/></g></svg>
+        <div class="drop-hint">бросай сюда</div>
+      </div>
+      <div class="trk" id="trkA">Дека A <span class="d">· играет сейчас</span></div>
+      <div class="transport">
+        <button class="tbtn play" data-play="A">▶</button>
+        <button class="tbtn" data-cue="A">CUE</button>
+        <span class="time" id="timeA">0:00 / 0:00</span>
+      </div>
+    </section>
+
+    <!-- CENTER crossfader -->
+    <div class="center">
+      <div class="xlabel">УРОВНИ</div>
+      <div class="vcol">
+        <div class="vu"><i id="vuA"></i></div>
+        <div class="vu"><i id="vuB"></i></div>
+      </div>
+      <div class="ends"><span>A</span><span>B</span></div>
+      <input type="range" class="xf" id="xfader" min="0" max="100" value="50">
+      <div class="xlabel">КРОССФЕЙДЕР</div>
+    </div>
+
+    <!-- DECK B -->
+    <section class="deck" id="deckB" data-side="B">
+      <div class="disc-stage">
+        <svg class="ring" viewBox="0 0 100 100"><circle class="bg" cx="50" cy="50" r="47"/><circle class="fg" id="ringB" cx="50" cy="50" r="47"/></svg>
+        <div class="platter" id="platB">
+          <div class="marker"></div>
+          <div class="label"><div class="lname" id="lnameB">Нет трека</div><div class="lsub">ДЕКА B</div></div>
+          <div class="spindle"></div>
+        </div>
+        <svg class="tonearm" viewBox="0 0 100 100"><g class="ta"><line class="arm" x1="74" y1="12" x2="66" y2="30"/><circle class="piv" cx="74" cy="12" r="3.2"/><circle class="cw" cx="78.5" cy="8.5" r="2.2"/><rect class="head" x="63.6" y="27.8" width="5" height="4.6" rx="1"/></g></svg>
+        <div class="drop-hint">бросай сюда</div>
+      </div>
+      <div class="trk" id="trkB">Дека B <span class="d">· следующий трек</span></div>
+      <div class="transport">
+        <button class="tbtn play" data-play="B">▶</button>
+        <button class="tbtn" data-cue="B">CUE</button>
+        <span class="time" id="timeB">0:00 / 0:00</span>
+      </div>
+    </section>
+  </main>
+
+  <div class="footer">
+    <span>Satokuto DJ Decks</span><span>·</span>
+    <span><span class="kbd">Space</span> A · <span class="kbd">⇧Space</span> B · <span class="kbd">←/→</span> кроссфейдер</span>
+    <div class="spacer"></div>
+    <span>локально в браузере · macOS 11 Intel</span>
+  </div>
+</div>
+
+<input type="file" id="filePicker" accept="audio/*" style="display:none">
+
+<script>
+"use strict";
+const AC = window.AudioContext || window.webkitAudioContext;
+const ctx = new AC();
+const master = ctx.createGain(); master.gain.value=0.9;
+const limiter = ctx.createDynamicsCompressor();
+limiter.threshold.value=-3; limiter.ratio.value=12; limiter.attack.value=0.003; limiter.release.value=0.25;
+master.connect(limiter); limiter.connect(ctx.destination);
+
+const $ = s=>document.querySelector(s);
+const fmt = t=>{ t=Math.max(0,t|0); return (t/60|0)+":"+String(t%60).padStart(2,"0"); };
+const RING = 2*Math.PI*47;
+
+class Deck{
+  constructor(side){
+    this.side=side; this.buffer=null; this.src=null; this.playing=false;
+    this.startCtxTime=0; this.startOffset=0; this.cuePoint=0; this.rate=1; this.angle=0; this.spin=0;
+    this.low=ctx.createBiquadFilter(); this.low.type="lowshelf";  this.low.frequency.value=200;
+    this.mid=ctx.createBiquadFilter(); this.mid.type="peaking";   this.mid.frequency.value=1000; this.mid.Q.value=0.8;
+    this.hi=ctx.createBiquadFilter();  this.hi.type="highshelf";  this.hi.frequency.value=3200;
+    this.bass=ctx.createBiquadFilter();this.bass.type="lowshelf"; this.bass.frequency.value=120;
+    this.filter=ctx.createBiquadFilter(); this.filter.type="allpass"; this.filter.frequency.value=20000; this.filter.Q.value=0.7;
+    this.delay=ctx.createDelay(1.0); this.delay.delayTime.value=0.28;
+    this.fb=ctx.createGain(); this.fb.gain.value=0.35;
+    this.wet=ctx.createGain(); this.wet.gain.value=0;
+    this.dry=ctx.createGain(); this.dry.gain.value=1;
+    this.vol=ctx.createGain(); this.vol.gain.value=1;
+    this.xf=ctx.createGain(); this.xf.gain.value=side==="A"?1:0;
+    this.analyser=ctx.createAnalyser(); this.analyser.fftSize=256; this._vu=new Uint8Array(this.analyser.frequencyBinCount);
+    this.low.connect(this.mid); this.mid.connect(this.hi); this.hi.connect(this.bass); this.bass.connect(this.filter);
+    this.filter.connect(this.dry); this.dry.connect(this.vol);
+    this.filter.connect(this.delay); this.delay.connect(this.fb); this.fb.connect(this.delay); this.delay.connect(this.wet); this.wet.connect(this.vol);
+    this.vol.connect(this.xf); this.xf.connect(this.analyser); this.analyser.connect(master);
+    this.input=this.low;
+  }
+  get duration(){ return this.buffer?this.buffer.duration:0; }
+  position(){ return this.playing ? this.startOffset+(ctx.currentTime-this.startCtxTime)*this.rate : this.startOffset; }
+  async load(file){ const b=await file.arrayBuffer(); this.buffer=await ctx.decodeAudioData(b); this.stopInternal(); this.startOffset=0; this.cuePoint=0; this.playing=false; }
+  _src(){ const s=ctx.createBufferSource(); s.buffer=this.buffer; s.playbackRate.value=this.rate; s.connect(this.input); return s; }
+  play(){ if(!this.buffer||this.playing) return; if(ctx.state==="suspended") ctx.resume();
+    let off=this.startOffset; if(off>=this.duration-0.02) off=this.cuePoint;
+    this.src=this._src(); this.startCtxTime=ctx.currentTime; this.startOffset=off; this.src.start(0,Math.max(0,off)); this.playing=true; sync(this.side); }
+  pause(){ if(!this.playing) return; this.startOffset=this.position(); this.stopInternal(); this.playing=false; sync(this.side); }
+  stopInternal(){ if(this.src){ try{this.src.stop();}catch(e){} this.src.disconnect(); this.src=null; } }
+  toggle(){ this.playing?this.pause():this.play(); }
+  cue(){ if(this.playing){ this.stopInternal(); this.playing=false; this.startOffset=this.cuePoint; sync(this.side);} else { this.cuePoint=this.position(); } }
+  setTempo(p){ const r=p/100,pos=this.position(); this.rate=r; if(this.playing&&this.src){ this.startOffset=pos; this.startCtxTime=ctx.currentTime; this.src.playbackRate.setTargetAtTime(r,ctx.currentTime,0.02);} }
+  setEQ(b,db){ ({hi:this.hi,mid:this.mid,low:this.low})[b].gain.setTargetAtTime(db,ctx.currentTime,0.02); }
+  setBass(db){ this.bass.gain.setTargetAtTime(db,ctx.currentTime,0.02); }
+  setFilter(v){ const now=ctx.currentTime;
+    if(Math.abs(v)<3){ this.filter.type="allpass"; this.filter.frequency.setTargetAtTime(20000,now,0.02); return "off"; }
+    if(v<0){ this.filter.type="lowpass"; const f=Math.round(200*Math.pow(100,(100+v)/100)); this.filter.frequency.setTargetAtTime(f,now,0.02); return "LP "+f+"Hz"; }
+    this.filter.type="highpass"; const f=Math.round(40*Math.pow(200,v/100)); this.filter.frequency.setTargetAtTime(f,now,0.02); return "HP "+f+"Hz"; }
+  setEcho(p){ const w=p/100; this.wet.gain.setTargetAtTime(w,ctx.currentTime,0.05); this.dry.gain.setTargetAtTime(1-0.3*w,ctx.currentTime,0.05); }
+  setVol(p){ this.vol.gain.setTargetAtTime(p/100,ctx.currentTime,0.02); }
+  setXfade(g){ this.xf.gain.setTargetAtTime(g,ctx.currentTime,0.03); }
+  vu(){ this.analyser.getByteFrequencyData(this._vu); let s=0; for(let i=0;i<this._vu.length;i++)s+=this._vu[i]; return s/this._vu.length/255; }
+}
+const decks={A:new Deck("A"),B:new Deck("B")};
+
+function sync(side){ const d=decks[side],el=$("#deck"+side),btn=document.querySelector(`[data-play="${side}"]`);
+  if(d.playing){ el.classList.add("playing"); btn.textContent="❚❚"; } else { el.classList.remove("playing"); btn.textContent="▶"; } }
+function setName(side,name){ $("#lname"+side).textContent=name; }
+
+// ---- menus (Photoshop-style flyouts) ----
+const menus=[...document.querySelectorAll(".menu[data-menu]")];
+menus.forEach(m=>{ m.querySelector(".mbtn").addEventListener("click",e=>{ e.stopPropagation();
+  const open=m.classList.contains("open"); menus.forEach(x=>x.classList.remove("open")); if(!open) m.classList.add("open"); }); });
+document.addEventListener("click",()=>menus.forEach(m=>m.classList.remove("open")));
+document.querySelectorAll(".flyout").forEach(f=>f.addEventListener("click",e=>e.stopPropagation()));
+
+// ---- file load ----
+let loadTarget="A"; const picker=$("#filePicker");
+document.querySelectorAll("[data-load]").forEach(b=>b.onclick=()=>{ loadTarget=b.dataset.load; picker.click(); });
+picker.onchange=e=>{ const f=e.target.files[0]; if(f) loadFile(loadTarget,f); picker.value=""; };
+async function loadFile(side,file){ try{ setName(side,"⏳ загрузка"); await decks[side].load(file); setName(side,file.name); sync(side); }
+  catch(err){ setName(side,"⚠ ошибка файла"); console.error(err);} }
+
+document.querySelectorAll(".deck").forEach(el=>{ const side=el.dataset.side;
+  el.addEventListener("dragover",e=>{e.preventDefault();el.classList.add("dragover");});
+  el.addEventListener("dragleave",()=>el.classList.remove("dragover"));
+  el.addEventListener("drop",e=>{e.preventDefault();el.classList.remove("dragover");const f=e.dataTransfer.files[0];if(f)loadFile(side,f);}); });
+
+// ---- transport ----
+document.querySelectorAll("[data-play]").forEach(b=>b.onclick=()=>decks[b.dataset.play].toggle());
+document.querySelectorAll("[data-cue]").forEach(b=>b.onclick=()=>decks[b.dataset.cue].cue());
+
+// ---- bind controls ----
+function bind(sel,fn){ document.querySelectorAll(sel).forEach(i=>i.addEventListener("input",()=>fn(i))); }
+bind("[data-tempo]",i=>{const s=i.dataset.tempo;decks[s].setTempo(+i.value);$("#tempoVal"+s).textContent=i.value+"%";});
+bind("[data-eq]",i=>{const s=i.dataset.eq,b=i.dataset.band;decks[s].setEQ(b,+i.value);$("#"+b+"Val"+s).textContent=(i.value>0?"+":"")+i.value+" dB";});
+bind("[data-bass]",i=>{const s=i.dataset.bass;decks[s].setBass(+i.value);$("#bassVal"+s).textContent="+"+i.value+" dB";});
+bind("[data-filter]",i=>{const s=i.dataset.filter;$("#filtVal"+s).textContent=decks[s].setFilter(+i.value);});
+bind("[data-echo]",i=>{const s=i.dataset.echo;decks[s].setEcho(+i.value);$("#echoVal"+s).textContent=i.value+"%";});
+bind("[data-vol]",i=>{const s=i.dataset.vol;decks[s].setVol(+i.value);$("#volVal"+s).textContent=i.value+"%";});
+
+// crossfader (two sliders kept in sync: center column + menu)
+const xf=$("#xfader"), xfM=$("#xfaderM");
+function applyXfade(v){ const x=v/100;
+  decks.A.setXfade(Math.cos(x*0.5*Math.PI)); decks.B.setXfade(Math.cos((1-x)*0.5*Math.PI));
+  xf.value=v; xfM.value=v; $("#xfVal").textContent = v<45?"← A":(v>55?"B →":"центр"); }
+xf.addEventListener("input",e=>applyXfade(+e.target.value));
+xfM.addEventListener("input",e=>applyXfade(+e.target.value));
+applyXfade(50);
+
+$("#master").addEventListener("input",e=>{ master.gain.setTargetAtTime(e.target.value/100,ctx.currentTime,0.02); $("#masterVal").textContent=e.target.value+"%"; });
+
+$("#swapBtn").onclick=()=>{ const a=decks.A,b=decks.B; [a.buffer,b.buffer]=[b.buffer,a.buffer];
+  a.pause();b.pause();a.startOffset=0;b.startOffset=0;a.cuePoint=0;b.cuePoint=0;
+  const nA=$("#lnameA").textContent,nB=$("#lnameB").textContent; setName("A",nB);setName("B",nA); sync("A");sync("B"); menus.forEach(m=>m.classList.remove("open")); };
+
+// ---- animation loop ----
+const refs={};
+for(const s of ["A","B"]) refs[s]={plat:$("#plat"+s),ring:$("#ring"+s),time:$("#time"+s),vu:$("#vu"+s)};
+for(const s of ["A","B"]) refs[s].ring.style.strokeDasharray=RING;
+const BASE=190; // град/с ≈ 32 об/мин
+let last=performance.now(), acc=0;
+function loop(now){
+  let dt=(now-last)/1000; last=now; if(dt>0.05) dt=0.05; // не даём кадру «прыгать»
+  // вращение каждый кадр (дёшево — диск на GPU-слое), с инерцией разгона/торможения
+  for(const s of ["A","B"]){ const d=decks[s],r=refs[s];
+    const target = d.playing ? d.rate*BASE : 0;
+    d.spin += (target-d.spin)*Math.min(1,dt*3.5);
+    if(d.spin>0.02 || d.angle!==0){ d.angle=(d.angle+d.spin*dt)%360; r.plat.style.transform="rotate("+d.angle.toFixed(2)+"deg)"; }
+    if(d.playing && d.position()>=d.duration-0.03){ d.pause(); d.startOffset=0; }
+  }
+  // тяжёлые DOM-обновления (кольцо/время/уровни) ~12 раз в секунду
+  acc+=dt;
+  if(acc>=0.08){ acc=0;
+    for(const s of ["A","B"]){ const d=decks[s],r=refs[s];
+      const prog=d.duration?Math.min(1,Math.max(0,d.position()/d.duration)):0;
+      r.ring.style.strokeDashoffset=RING*(1-prog);
+      r.time.textContent=fmt(d.position())+" / "+fmt(d.duration);
+      r.vu.style.height=(d.vu()*150)+"%";
+    }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// ---- keys ----
+window.addEventListener("keydown",e=>{ if(e.target.tagName==="INPUT") return;
+  if(e.code==="Space"){ e.preventDefault(); (e.shiftKey?decks.B:decks.A).toggle(); }
+  else if(e.code==="ArrowLeft"){ applyXfade(Math.max(0,+xf.value-4)); }
+  else if(e.code==="ArrowRight"){ applyXfade(Math.min(100,+xf.value+4)); } });
+
+document.addEventListener("click",()=>{ if(ctx.state==="suspended") ctx.resume(); });
+</script>
+</body>
+</html>
